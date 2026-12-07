@@ -5,7 +5,15 @@ import yaml
 
 from jp_housing_pred.evaluate import evaluate
 from jp_housing_pred.features import PROJECT_ROOT
-from jp_housing_pred.models import LGBM, GlobalMean, GroupMean, RidgeRegressor
+from jp_housing_pred.models import (
+    LGBM,
+    CatBoost,
+    DecisionTree,
+    GlobalMean,
+    GroupMean,
+    RandomForest,
+    RidgeRegressor,
+)
 from jp_housing_pred.split import load_split, period_range
 
 # YAML config model name -> model class
@@ -14,7 +22,10 @@ MODELS = {
     "global_mean": GlobalMean,
     "group_mean": GroupMean,
     "ridge": RidgeRegressor,
+    "decision_tree": DecisionTree,
+    "random_forest": RandomForest,
     "lgbm": LGBM,
+    "catboost": CatBoost,
 }
 
 def build_model(entry):

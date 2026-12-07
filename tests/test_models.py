@@ -2,7 +2,15 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from jp_housing_pred.models import LGBM, GlobalMean, GroupMean, RidgeRegressor
+from jp_housing_pred.models import (
+    LGBM,
+    CatBoost,
+    DecisionTree,
+    GlobalMean,
+    GroupMean,
+    RandomForest,
+    RidgeRegressor,
+)
 
 
 @pytest.fixture
@@ -141,6 +149,90 @@ def test_ridge_categorical_inputs(small_data):
     # Assert
     assert preds[0] > preds[1]
 
+# ------------ DecisionTree ------------
+def test_dt_shape(small_data):
+    # Arrage
+    X, y = small_data
+
+    # Act
+    model = DecisionTree(numeric=("area",), categorical=("pref",)).fit(X, y)
+    preds = model.predict(X)
+
+    #Assert
+    assert preds.shape == (X .num_rows,)
+
+def test_dt_unseen_cat(small_data):
+    # Arrange
+    X, y = small_data
+    X_unseen = pa.table({
+        "area": [70.0],
+        "pref": ["99"]
+    })
+
+    # Act
+    model = DecisionTree(numeric=("area",), categorical=("pref",)).fit(X, y)
+    preds = model.predict(X_unseen)
+
+    # Assert
+    assert np.all(np.isfinite(preds))
+
+def test_dt_nulls(small_data):
+    # Arrange
+    X, y = small_data
+    X_null = pa.table({
+        "area": [70, None, 60, None],
+        "pref": ["13", "13", None, None]
+    })
+
+    # Act
+    model = DecisionTree(numeric=("area",), categorical=("pref",)).fit(X, y)
+    preds = model.predict(X_null)
+
+    # Assert
+    assert np.all(np.isfinite(preds))
+
+# ------------ RandomForest ------------
+def test_rf_shape(small_data):
+    # Arrage
+    X, y = small_data
+
+    # Act
+    model = RandomForest(numeric=("area",), categorical=("pref",)).fit(X, y)
+    preds = model.predict(X)
+
+    #Assert
+    assert preds.shape == (X .num_rows,)
+
+def test_rf_unseen_cat(small_data):
+    # Arrange
+    X, y = small_data
+    X_unseen = pa.table({
+        "area": [70.0],
+        "pref": ["99"]
+    })
+
+    # Act
+    model = RandomForest(numeric=("area",), categorical=("pref",)).fit(X, y)
+    preds = model.predict(X_unseen)
+
+    # Assert
+    assert np.all(np.isfinite(preds))
+
+def test_rf_nulls(small_data):
+    # Arrange
+    X, y = small_data
+    X_null = pa.table({
+        "area": [70, None, 60, None],
+        "pref": ["13", "13", None, None]
+    })
+
+    # Act
+    model = RandomForest(numeric=("area",), categorical=("pref",)).fit(X, y)
+    preds = model.predict(X_null)
+
+    # Assert
+    assert np.all(np.isfinite(preds))
+
 # ------------ LGBM ------------
 def test_lgbm_shape(small_data):
     # Arrage
@@ -172,10 +264,9 @@ def test_lgbm_nulls(small_data):
     # Arrange
     X, y = small_data
     X_null = pa.table({
-        "area": [70, None],
-        "pref": ["13", "13"]
+        "area": [70, None, 60, None],
+        "pref": ["13", "13", None, None]
     })
-
     # Act
     model = LGBM(numeric=("area",), categorical=("pref",), verbose=-1, min_child_samples=1, min_data_in_bin=1).fit(X, y)
     preds = model.predict(X_null)
@@ -188,3 +279,45 @@ def test_lgbm_cat_idx():
     model = LGBM(numeric=("a", "b", "c",), categorical=("d", "e",), verbose=-1)
     # Assert
     assert model.cat_idx == [3, 4]
+
+# ------------ CatBoost ------------
+def test_cat_shape(small_data):
+    # Arrage
+    X, y = small_data
+
+    # Act
+    model = CatBoost(numeric=("area",), categorical=("pref",), verbose=0).fit(X, y)
+    preds = model.predict(X)
+
+    #Assert
+    assert preds.shape == (X .num_rows,)
+
+def test_cat_unseen_cat(small_data):
+    # Arrange
+    X, y = small_data
+    X_unseen = pa.table({
+        "area": [70.0],
+        "pref": ["99"]
+    })
+
+    # Act
+    model = CatBoost(numeric=("area",), categorical=("pref",), verbose=0).fit(X, y)
+    preds = model.predict(X_unseen)
+
+    # Assert
+    assert np.all(np.isfinite(preds))
+
+def test_cat_nulls(small_data):
+    # Arrange
+    X, y = small_data
+    X_null = pa.table({
+        "area": [70, None, 60, None],
+        "pref": ["13", "13", None, None]
+    })
+
+    # Act
+    model = CatBoost(numeric=("area",), categorical=("pref",), verbose=0).fit(X, y)
+    preds = model.predict(X_null)
+
+    # Assert
+    assert np.all(np.isfinite(preds))
