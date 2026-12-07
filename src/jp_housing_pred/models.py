@@ -84,11 +84,11 @@ class DecisionTree:
         self.cols = [*numeric, *categorical]
         pre = ColumnTransformer([
             ("num", "passthrough", list(numeric)),
-            ("cat", OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=-1), list(categorical))
+            ("cat", OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=np.nan), list(categorical))
         ])
         self.pipe = Pipeline([
             ("pre", pre),
-            ("lgbm", DecisionTreeRegressor(**params)),
+            ("dt", DecisionTreeRegressor(**params)),
         ])
     def fit(self, X, y):
         self.pipe.fit(X.select(self.cols).to_pandas(), y)
@@ -106,11 +106,11 @@ class RandomForest:
         self.cols = [*numeric, *categorical]
         pre = ColumnTransformer([
             ("num", "passthrough", list(numeric)),
-            ("cat", OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=-1), list(categorical))
+            ("cat", OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=np.nan), list(categorical))
         ])
         self.pipe = Pipeline([
             ("pre", pre),
-            ("lgbm", RandomForestRegressor(**params)),
+            ("rf", RandomForestRegressor(**params)),
         ])
 
     def fit(self, X, y):
@@ -130,7 +130,7 @@ class LGBM:
         self.cols = [*numeric, *categorical]
         pre = ColumnTransformer([
             ("num", "passthrough", list(numeric)),
-            ("cat", OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=-1), list(categorical))
+            ("cat", OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=np.nan), list(categorical))
         ])
         self.pipe = Pipeline([
             ("pre", pre),
