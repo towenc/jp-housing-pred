@@ -2,7 +2,15 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from jp_housing_pred.models import GlobalMean, GroupMean, RidgeRegressor, DecisionTree, RandomForest, LGBM, CatBoost
+from jp_housing_pred.models import (
+    LGBM,
+    CatBoost,
+    DecisionTree,
+    GlobalMean,
+    GroupMean,
+    RandomForest,
+    RidgeRegressor,
+)
 
 
 @pytest.fixture
@@ -153,7 +161,7 @@ def test_dt_shape(small_data):
     #Assert
     assert preds.shape == (X .num_rows,)
 
-def test_rf_unseen_cat(small_data):
+def test_dt_unseen_cat(small_data):
     # Arrange
     X, y = small_data
     X_unseen = pa.table({
@@ -168,7 +176,7 @@ def test_rf_unseen_cat(small_data):
     # Assert
     assert np.all(np.isfinite(preds))
 
-def test_rf_nulls(small_data):
+def test_dt_nulls(small_data):
     # Arrange
     X, y = small_data
     X_null = pa.table({
