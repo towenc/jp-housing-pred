@@ -1,12 +1,17 @@
+
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
+
+from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor
 from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
+from sklearn.tree import DecisionTreeRegressor
 
 
 # Baselines
@@ -70,6 +75,52 @@ class RidgeRegressor:
     def predict(self, X):
         return self.pipe.predict(X)
 
+class DecisionTree:
+    """Decision tree with preprocessing
+    
+    For numerical columns, no preprocessing (passthrough)
+    For categorical columns, ordinal encoding done to prevent sparse rows from OneHotEncoding
+    """
+    def __init__(self, numeric=(), categorical=(), **params):
+        self.cols = [*numeric, *categorical]
+        pre = ColumnTransformer([
+            ("num", "passthrough", list(numeric)),
+            ("cat", OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=-1), list(categorical))
+        ])
+        self.pipe = Pipeline([
+            ("pre", pre),
+            ("lgbm", DecisionTreeRegressor(**params)),
+        ])
+    def fit(self, X, y):
+        self.pipe.fit(X.select(self.cols).to_pandas(), y)
+        return self
+    def predict(self, X):
+        return self.pipe.predict(X.select(self.cols).to_pandas())
+
+class RandomForest:
+    """Random forest with preprocessing
+    
+    For numerical columns, no preprocessing (passthrough)
+    For categorical columns, ordinal encoding done to prevent sparse rows from OneHotEncoding
+    """
+    def __init__(self, numeric=(), categorical=(), **params):
+        self.cols = [*numeric, *categorical]
+        pre = ColumnTransformer([
+            ("num", "passthrough", list(numeric)),
+            ("cat", OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=-1), list(categorical))
+        ])
+        self.pipe = Pipeline([
+            ("pre", pre),
+            ("lgbm", RandomForestRegressor(**params)),
+        ])
+
+    def fit(self, X, y):
+        self.pipe.fit(X.select(self.cols).to_pandas(), y)
+        return self
+    
+    def predict(self, X):
+        return self.pipe.predict(X.select(self.cols).to_pandas())
+        
 class LGBM:
     """LightGBM with preprocessing
     
@@ -88,12 +139,34 @@ class LGBM:
         ])
         self.cat_idx = list(range(len(numeric), len(numeric) + len(categorical)))
 
-    def _to_pandas(self, X):
-        """Convert model's columns to pandas for LGBM."""
-        return X.select(self.cols).to_pandas()
     def fit(self, X, y):
-        self.pipe.fit(self._to_pandas(X), y, lgbm__categorical_feature=self.cat_idx)
+        self.pipe.fit(X.select(self.cols).to_pandas(), y, lgbm__categorical_feature=self.cat_idx)
         return self
 
     def predict(self, X):
-        return self.pipe.predict(self._to_pandas(X))
+        return self.pipe.predict(X.select(self.cols).to_pandas())
+
+class CatBoost:
+    def __init__(self, numeric=(), categorical=(), **params):
+        self.cols = [*numeric, *categorical]
+        self.categorical = list(categorical)
+        self.model = CatBoostRegressor(
+            cat_features=self.categorical,
+            allow_writing_files=False,
+            **params,
+        )
+
+    def cat_process(self, X):
+        """CatBoost needs categorical columns as text or whole numbers and no None.
+        """
+        df = X.select(self.cols).to_pandas()
+        df[self.categorical] = df[self.categorical].astype(str)
+        df[self.categorical] = df[self.categorical].fillna("missing")
+        return df
+
+    def fit(self, X, y):
+        self.model.fit(self.cat_process(X), np.asarray(y))
+        return self
+
+    def predict(self, X):
+        return self.model.predict(self.cat_process(X))
