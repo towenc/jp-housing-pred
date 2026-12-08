@@ -1,0 +1,81 @@
+# Benchmark classical machine learning models (default parameters)
+# Run: uv run python -m jp_housing_pred.train configs/first_benchmark.yaml
+experiment: first_benchmark
+
+data:
+  folder: data/gold          # relative to project root
+  train_split: train         # names from SPLITS in split.py
+  eval_split: validation
+
+models:
+  # baselines
+  - name: global_mean
+  - name: group_mean
+    run_name: group_mean_pref
+    group: pref
+  - name: group_mean
+    run_name: group_mean_municipality
+    group: MunicipalityCode
+
+  # feature-based models
+  - name: ridge
+    run_name: default_ridge
+    numeric: &numeric
+      - floor_area
+      - land_area
+      - n_rooms
+      - age
+      - CoverageRatio
+      - FloorAreaRatio
+      - Frontage
+      - Breadth
+      - year
+      - quarter
+    categorical: &categorical
+      - Type
+      - pref
+      - MunicipalityCode
+      - DistrictCode
+      - Region
+      - Structure
+      - Renovation
+      - CityPlanning
+      - LandShape
+      - Direction
+      - Classification
+      - has_L
+      - has_D
+      - has_K
+      - has_S
+      - is_open_floor
+      - new_build
+      - prewar
+
+  - name: decision_tree
+    run_name: default_decision_tree
+    numeric: *numeric
+    categorical: *categorical
+    random_state: 42
+
+  - name: lgbm
+    run_name: default_lgbm
+    numeric: *numeric
+    categorical: *categorical
+    random_state: 42
+    n_jobs: -1
+    verbose: -1
+
+  - name: catboost
+    run_name: default_catboost
+    numeric: *numeric
+    categorical: *categorical
+    random_seed: 42
+    verbose: 100
+
+  - name: random_forest
+    run_name: rf_max_depth_15
+    numeric: *numeric
+    categorical: *categorical
+    random_state: 42
+    n_jobs: -1
+    max_depth: 15
