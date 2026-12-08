@@ -159,8 +159,8 @@ class CatBoost:
         """CatBoost needs categorical columns as text or whole numbers and no None.
         """
         df = X.select(self.cols).to_pandas()
-        df[self.categorical] = df[self.categorical].astype(str)
         df[self.categorical] = df[self.categorical].fillna("missing")
+        df[self.categorical] = df[self.categorical].astype(str)
         return df
 
     def fit(self, X, y):

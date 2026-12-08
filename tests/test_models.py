@@ -321,3 +321,21 @@ def test_cat_nulls(small_data):
 
     # Assert
     assert np.all(np.isfinite(preds))
+
+
+def test_cat_process_fills_nulls():
+    # Arrange
+    X = pa.table({
+        "area": [70.0, None],
+        "pref": ["13", None],
+        "has_L": [True, None],
+    })
+    model = CatBoost(numeric=("area",), categorical=("pref", "has_L"))
+
+    # Act
+    df = model.cat_process(X)
+
+    # Assert
+    assert df["pref"].tolist() == ["13", "missing"]
+    assert df["has_L"].tolist() == ["True", "missing"]
+
