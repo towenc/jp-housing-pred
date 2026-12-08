@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
 
@@ -29,14 +31,27 @@ METRICS = {
 }
 
 def evaluate(model, train, val):
-    """Fit on train, predict on val and return evaluation metrics
+    """Fit on train, predict on train & val and return evaluation metrics
     """
     X_train = train.drop(columns=[TARGET])
     y_train = train[TARGET]
     X_val = val.drop(columns=[TARGET])
     y_val = val[TARGET]
 
+    # start counting time for model training
+    t0 = time.perf_counter()
     model.fit(X_train, y_train)
-    preds = model.predict(X_val)
+    # stop counting time for model training
+    fit_seconds = time.perf_counter() - t0
 
-    return {name: fn(y_val, preds) for name, fn in METRICS.items()}
+    # start counting time for inference
+    t0 = time.perf_counter()
+    preds_val = model.predict(X_val)
+    # stop counting time for inference
+    predict_seconds = time.perf_counter() - t0
+    preds_train = model.predict(X_train)
+
+    train_metrics = {f"train_{name}": fn(y_train, preds_train) for name, fn in METRICS.items()}
+    val_metrics = {f"val_{name}": fn(y_val, preds_val) for name, fn in METRICS.items()}
+
+    return train_metrics | val_metrics | {"fit_seconds": fit_seconds, "predict_seconds": predict_seconds}
