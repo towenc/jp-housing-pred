@@ -63,7 +63,7 @@ def test_train_logs_runs_to_mlflow(tmp_path, monkeypatch):
         "data": {"folder": "unused", "train_split": "train", "eval_split": "validation"},
         "models": [
             {"name": "global_mean"},
-            {"name": "group_mean", "group": "pref"}
+            {"name": "group_mean", "run_name": "group_mean_pref", "group": "pref"},
         ],
     }
 
@@ -78,10 +78,16 @@ def test_train_logs_runs_to_mlflow(tmp_path, monkeypatch):
     assert (runs["params.validation_period"] == "2026Q1 - 2026Q2").all()
 
     global_run = runs[runs["params.name"] == "global_mean"].iloc[0]
-    assert global_run["metrics.rmse"] == pytest.approx(2 ** 0.5)
+    assert global_run["tags.mlflow.runName"] == "global_mean"
+    assert global_run["metrics.train_rmse"] == pytest.approx(1.0)
+    assert global_run["metrics.val_rmse"] == pytest.approx(2 ** 0.5)
+    assert global_run["metrics.fit_seconds"] >= 0
+    assert global_run["metrics.predict_seconds"] >= 0
 
     group_run = runs[runs["params.name"] == "group_mean"].iloc[0]
-    assert group_run["metrics.rmse"] == pytest.approx(1.0)
+    assert group_run["tags.mlflow.runName"] == "group_mean_pref"
+    assert group_run["metrics.train_rmse"] == pytest.approx(0.0)
+    assert group_run["metrics.val_rmse"] == pytest.approx(1.0)
 
 def test_build_model_ridge():
     # Arrange

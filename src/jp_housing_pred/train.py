@@ -38,7 +38,7 @@ def build_model(entry):
         An instance of the specified model class with relevant parameters from config file
     """
     cls = MODELS[entry["name"]]
-    params = {k: v for k, v in entry.items() if k != "name"}
+    params = {k: v for k, v in entry.items() if k not in ("name", "run_name")}
     return cls(**params)
 
 def train(cfg):
@@ -58,7 +58,9 @@ def train(cfg):
     mlflow.set_experiment(cfg["experiment"])
 
     for entry in cfg["models"]:
-        with mlflow.start_run(run_name=entry["name"]):
+        # run_name falls back to "name" if it isnt written in the yaml
+        run_name = entry.get("run_name", entry["name"])
+        with mlflow.start_run(run_name=run_name):
 
             # log parameters for current run before training
             mlflow.log_params(entry)
@@ -69,9 +71,9 @@ def train(cfg):
             # build and evaluate the model
             model = build_model(entry)
             metrics = evaluate(model, train_data, validation_data) 
-
+            
             metrics_str = ", ".join(f"{k}={v:.4f}" for k, v in metrics.items())
-            print(f"{entry['name']}: {metrics_str}")
+            print(f"{run_name}: {metrics_str}")
 
             # log metrics for the current run
             mlflow.log_metrics(metrics)
