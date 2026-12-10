@@ -1,6 +1,10 @@
 import sys
+import tempfile
+from pathlib import Path
 
 import mlflow
+import pyarrow as pa
+import pyarrow.parquet as pq
 import yaml
 
 from jp_housing_pred.evaluate import evaluate
@@ -41,6 +45,24 @@ def build_model(entry):
     params = {k: v for k, v in entry.items() if k not in ("name", "run_name")}
     return cls(**params)
 
+def log_predictions(table, preds, filename="val_preds.parquet"):
+    """Append predictions to a table and log as MLflow parquet artifact
+    """
+    preds_table = table.append_column("pred_log_price", pa.array(preds))
+
+    # creates a temp. directory to save the parquet in for logging
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = Path(tmpdir) / filename
+        pq.write_table(preds_table, path)
+        mlflow.log_artifact(str(path))
+
+class HousingModelWrapper(mlflow.pyfunc.PythonModel):
+    def __init__(self, model):
+        self.model = model
+
+    def predict(self, context, model_input):
+        return self.model.predict(pa.Table.from_pandas(model_input))
+
 def train(cfg):
     data_cfg = cfg["data"]
     data_folder = PROJECT_ROOT / data_cfg["folder"]  
@@ -70,7 +92,18 @@ def train(cfg):
 
             # build and evaluate the model
             model = build_model(entry)
-            metrics = evaluate(model, train_data, validation_data) 
+            metrics, preds_val = evaluate(model, train_data, validation_data) 
+
+            # log predictions, default is True
+            if cfg.get("log_preds", True):
+                log_predictions(validation_data, preds_val)
+
+            # log model, default is False
+            if cfg.get("log_model", False):
+                mlflow.pyfunc.log_model(
+                    name="model",
+                    python_model=HousingModelWrapper(model),
+                )
             
             metrics_str = ", ".join(f"{k}={v:.4f}" for k, v in metrics.items())
             print(f"{run_name}: {metrics_str}")
