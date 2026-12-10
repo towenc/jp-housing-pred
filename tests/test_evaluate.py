@@ -80,7 +80,7 @@ def test_evaluate():
     model = StubModel()
 
     # Act
-    result = evaluate(model, train, val)
+    result, preds_val = evaluate(model, train, val)
 
     # Assert
     # check all metrics are present
@@ -100,4 +100,5 @@ def test_evaluate():
     # check that model scored on both y_train and y_val
     assert result["train_mae"] == pytest.approx(np.mean(train["log_price"].to_numpy())), "evaluate does not score on y_train"
     assert result["val_mae"] == pytest.approx(np.mean(val["log_price"].to_numpy())), "evaluate does not score on y_val"
-    
+    # check that preds_val is outputted
+    assert np.array_equal(preds_val, np.zeros(len(val)))

@@ -31,8 +31,7 @@ METRICS = {
 }
 
 def evaluate(model, train, val):
-    """Fit on train, predict on train & val and return evaluation metrics
-    """
+    """Fit on train, predict on train & val, and return (metrics, preds_val)."""
     X_train = train.drop(columns=[TARGET])
     y_train = train[TARGET]
     X_val = val.drop(columns=[TARGET])
@@ -54,4 +53,5 @@ def evaluate(model, train, val):
     train_metrics = {f"train_{name}": fn(y_train, preds_train) for name, fn in METRICS.items()}
     val_metrics = {f"val_{name}": fn(y_val, preds_val) for name, fn in METRICS.items()}
 
-    return train_metrics | val_metrics | {"fit_seconds": fit_seconds, "predict_seconds": predict_seconds}
+    metrics = train_metrics | val_metrics | {"fit_seconds": fit_seconds, "predict_seconds": predict_seconds}
+    return metrics, preds_val
