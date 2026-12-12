@@ -16,6 +16,8 @@ OUTPUT_FOLDER = PROJECT_ROOT / "data" / "gold"
 SILVER_FOLDER = PROJECT_ROOT / "data" / "silver"
 
 KEEP_TYPES = ["中古マンション等", "宅地(土地と建物)"]
+KEEP_USES = ["住宅", "住宅、駐車場"]
+DROP_PURPOSES = ["事務所", "店舗", "倉庫", "工場"]
 
 # A row is dropped if Remarks contains ANY of these (Remarks is "、"-joined)
 DROP_REMARKS = [
@@ -53,6 +55,16 @@ def filter_types(table: pa.Table) -> pa.Table:
     """Keep only condos and land+building (houses)."""
     condition = pc.field("Type").isin(KEEP_TYPES)
     return table.filter(condition)
+
+def drop_non_residential(table: pa.Table) -> pa.Table:
+    """Keep only residential Use (or null) and drop explicity non-residential Purpose
+    
+    Purpose is the intended future use. However, dropping non-residental means also dropping
+    properties that were bought cheaply to be used as cheap storage.
+    """
+    good_use = pc.field("Use").is_null() | pc.field("Use").isin(KEEP_USES)
+    bad_purpose = pc.field("Purpose").isin(DROP_PURPOSES)
+    return table.filter(good_use & ~bad_purpose)
 
 
 def drop_bad_remarks(table: pa.Table) -> pa.Table:
@@ -164,6 +176,7 @@ def add_log_price(table: pa.Table) -> pa.Table:
 def build_gold(table: pa.Table) -> pa.Table:
     """Silver -> gold steps, in the order they must run"""
     table = filter_types(table)
+    table = drop_non_residential(table)
     table = drop_bad_remarks(table)
     table = drop_cheap(table)
     table = drop_big_area(table)

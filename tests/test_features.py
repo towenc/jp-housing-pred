@@ -38,6 +38,24 @@ def test_filter_types():
     assert result.schema ==  table.schema
     assert result.to_pydict() == expected.to_pydict()
 
+# ------------ drop_non_residental() ------------
+def test_drop_non_residential():
+    # Arrange
+    table = pa.table({
+        "Use": ["住宅", "住宅、駐車場", None, "共同住宅", "店舗", "住宅、店舗", "住宅"],
+        "Purpose": [None, "住宅", None, None, None, None, "事務所"],
+    })
+    expected = pa.table({
+        "Use": ["住宅", "住宅、駐車場", None],
+        "Purpose": [None, "住宅", None],
+    })
+
+    # Act
+    result = features.drop_non_residential(table)
+
+    # Assert
+    assert result.schema == table.schema
+    assert result.to_pydict() == expected.to_pydict()
 
 # ------------ drop_bad_remarks() ------------
 def test_drop_bad_remarks():
@@ -283,14 +301,16 @@ def make_silver_row(**overrides):
 def test_build_gold():
     # Arrange
     rows = [
-        make_silver_row(),                                                    # condo: kept
-        make_silver_row(Type="宅地(土地と建物)", Area=200.0, TotalFloorArea=100.0),  # house: kept
-        make_silver_row(Type="宅地(土地のみ)"),                                 # wrong type
+        make_silver_row(),                                                          # condo: kept
+        make_silver_row(Type="宅地(土地と建物)", Area=200.0, TotalFloorArea=100.0),   # house: kept
+        make_silver_row(Type="宅地(土地のみ)"),                                      # wrong type
         make_silver_row(Remarks="関係者間取引"),                                 # bad remark
         make_silver_row(TradePrice=999999),                                   # too cheap
         make_silver_row(Area=9999.0),                                         # area capped
         make_silver_row(Type="宅地(土地と建物)", Area=200.0),                    # house, no floor area
         make_silver_row(BuildingYear=None),                                   # no building year
+        make_silver_row(Use="共同住宅"),                                      # whole apt
+        make_silver_row(Use="住宅", Purpose="事務所"),                        # non-residental purpose
     ]
     table = pa.Table.from_pylist(rows, schema=SILVER_SCHEMA)
 
