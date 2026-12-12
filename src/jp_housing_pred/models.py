@@ -12,7 +12,6 @@ from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
 from sklearn.tree import DecisionTreeRegressor
 from torch import nn
-from torch.utils.data import DataLoader, TensorDataset
 
 
 # Baselines
@@ -302,34 +301,41 @@ class MLP:
             dropout=self.dropout,
         ).to(self.device)
 
-        loader = DataLoader(
-            TensorDataset(x_num, x_cat, y_t),
-            batch_size=self.batch_size,
-            shuffle=True,
-        )
-
         optimizer = torch.optim.AdamW(
-            self.net_.parameters(), lr=self.lr, weight_decay=self.weight_decay
+            self.net_.parameters(),
+            lr=self.lr,
+            weight_decay=self.weight_decay,
+            fused=str(self.device).startswith("cuda"),  # merges all operations across all tensors in 1 CUDA kernel per batch (less overhead)
         )
         loss_fn = nn.MSELoss()
+
+        # send entire dataset to GPU instead of doing DataLoader
+        x_num = x_num.to(self.device)
+        x_cat = x_cat.to(self.device)
+        y_t = y_t.to(self.device)
+        n = len(x_num)
 
         self.history_ = []
         self.net_.train()
         for epoch in range(self.epochs):
-            total_sq_error = 0.0
-            for bx_num, bx_cat, by in loader:
-                bx_num = bx_num.to(self.device)
-                bx_cat = bx_cat.to(self.device)
-                by = by.to(self.device)
+            total_sq_error = torch.zeros((), device=self.device)    # keeps sum on GPU to avoid per-batch CPU sync
+            perm = torch.randperm(n, device=self.device)   # shuffles indexes so batches are shuffled
+            for i in range(0, n, self.batch_size):
 
-                optimizer.zero_grad()
+                # slicing into batches is done directly on GPU
+                idx = perm[i : i + self.batch_size]
+                bx_num = x_num[idx]
+                bx_cat = x_cat[idx]
+                by = y_t[idx]
+
+                optimizer.zero_grad(set_to_none=True)
                 preds = self.net_(bx_num, bx_cat)   # forward pass
                 loss = loss_fn(preds, by)
                 loss.backward()
                 optimizer.step()
 
-                total_sq_error += loss.item() * len(by)
-            epoch_loss = total_sq_error / len(x_num)
+                total_sq_error += loss.detach() * len(by)   # detach() drops autograd graph so VRAM isnt held
+            epoch_loss = total_sq_error.item() / n          # done outside for loop so GPU and CPU sync only once per epoch
             epoch_rmse = float(np.sqrt(epoch_loss))
             self.history_.append({"epoch_train_loss": epoch_loss, "epoch_train_rmse": epoch_rmse})
             print(f"Epoch {epoch + 1}/{self.epochs} - loss={epoch_loss:.4f}, rmse={epoch_rmse:.4f}")
@@ -339,18 +345,12 @@ class MLP:
         # applies train's saved scaler and category IDs to X
         x_num, x_cat = self._transform(X, fit=False)
 
-        loader = DataLoader(
-            TensorDataset(x_num, x_cat),
-            batch_size=self.batch_size,
-            shuffle=False,
-        )
-
         self.net_.eval()
         preds = []
         with torch.no_grad():
-            for bx_num, bx_cat in loader:
-                bx_num = bx_num.to(self.device)
-                bx_cat = bx_cat.to(self.device)
+            for i in range(0, len(x_num), self.batch_size):
+                bx_num = x_num[i : i + self.batch_size].to(self.device)
+                bx_cat = x_cat[i : i + self.batch_size].to(self.device)
                 preds.append(self.net_(bx_num, bx_cat).cpu().numpy())
 
         return np.concatenate(preds)

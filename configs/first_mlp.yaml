@@ -1,4 +1,5 @@
 experiment: mlp_test
+run_name: 50_epochs_mlp
 log_preds: true
 log_model: false
 
@@ -46,5 +47,5 @@ models:
     lr: 0.001
     weight_decay: 0.0001
     batch_size: 2048
-    epochs: 10
+    epochs: 50
     random_state: 42
