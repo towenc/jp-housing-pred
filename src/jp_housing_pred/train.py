@@ -11,6 +11,7 @@ from jp_housing_pred.evaluate import evaluate
 from jp_housing_pred.features import PROJECT_ROOT
 from jp_housing_pred.models import (
     LGBM,
+    MLP,
     CatBoost,
     DecisionTree,
     GlobalMean,
@@ -30,6 +31,7 @@ MODELS = {
     "random_forest": RandomForest,
     "lgbm": LGBM,
     "catboost": CatBoost,
+    "mlp": MLP,
 }
 
 def build_model(entry):
@@ -57,6 +59,7 @@ def log_predictions(table, preds, filename="val_preds.parquet"):
         mlflow.log_artifact(str(path))
 
 class HousingModelWrapper(mlflow.pyfunc.PythonModel):
+    """MLflow pyfunc adapter wrapping PyArrow-based models for logging/serving."""
     def __init__(self, model):
         self.model = model
 
@@ -110,6 +113,10 @@ def train(cfg):
 
             # log metrics for the current run
             mlflow.log_metrics(metrics)
+
+            # log learning curve for deep learning models
+            for step, epoch_metrics in enumerate(getattr(model, "history_", []), start=1):
+                mlflow.log_metrics(epoch_metrics, step=step)
 
 def main():
     config_path = sys.argv[1]
