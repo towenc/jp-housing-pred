@@ -179,6 +179,12 @@ class TabularMLP(nn.Module):
             [nn.Embedding(n_cat, dim) for n_cat, dim in emb_dims]
         )
 
+        # the first embedding is for unknowns. If this is a vector of random numbers we feed the NN noise
+        # this embedding is zerod.
+        with torch.no_grad():
+            for emb in self.embeddings:
+                emb.weight[0].zero_()
+
         in_dim = n_numeric + sum(dim for _, dim in emb_dims)
         layers = []
         for h in hidden_dims:

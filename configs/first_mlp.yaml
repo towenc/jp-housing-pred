@@ -1,12 +1,11 @@
 experiment: mlp_test
-run_name: 50_epochs_mlp
 log_preds: true
 log_model: false
 
 data:
   folder: data/gold
   train_split: train
-  eval_split: validation
+  eval_split: validationoh 
 
 models:
   - name: mlp
