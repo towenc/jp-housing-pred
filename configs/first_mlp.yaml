@@ -1,0 +1,50 @@
+experiment: mlp_test
+log_preds: true
+log_model: false
+
+data:
+  folder: data/gold
+  train_split: train
+  eval_split: validation
+
+models:
+  - name: mlp
+    run_name: default_mlp
+    numeric:
+      - floor_area
+      - land_area
+      - n_rooms
+      - age
+      - CoverageRatio
+      - FloorAreaRatio
+      - Frontage
+      - Breadth
+      - year
+      - quarter
+    categorical:
+      - Type
+      - pref
+      - MunicipalityCode
+      - DistrictCode
+      - Region
+      - Structure
+      - Renovation
+      - CityPlanning
+      - LandShape
+      - Direction
+      - Classification
+      - has_L
+      - has_D
+      - has_K
+      - has_S
+      - is_open_floor
+      - new_build
+      - prewar
+
+    hidden_dims: [128, 64]
+    dropout: 0.1
+    lr: 0.001
+    weight_decay: 0.0001
+    batch_size: 2048
+    epochs: 10
+    random_state: 42

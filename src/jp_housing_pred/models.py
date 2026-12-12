@@ -1,7 +1,7 @@
-
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
+import torch
 from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor
 from sklearn.compose import ColumnTransformer
@@ -11,6 +11,8 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
 from sklearn.tree import DecisionTreeRegressor
+from torch import nn
+from torch.utils.data import DataLoader, TensorDataset
 
 
 # Baselines
@@ -169,3 +171,186 @@ class CatBoost:
 
     def predict(self, X):
         return self.model.predict(self.cat_process(X))
+
+class TabularMLP(nn.Module):
+    """Multilayer Perceptron with entity embeddings for categoricals"""
+    def __init__(self, n_numeric, emb_dims, hidden_dims=(128, 64), dropout=0.1):
+        super().__init__()
+        self.embeddings = nn.ModuleList(
+            [nn.Embedding(n_cat, dim) for n_cat, dim in emb_dims]
+        )
+
+        in_dim = n_numeric + sum(dim for _, dim in emb_dims)
+        layers = []
+        for h in hidden_dims:
+            layers.extend([
+                nn.Linear(in_dim, h),
+                nn.LayerNorm(h),
+                nn.ReLU(),
+                nn.Dropout(dropout),
+            ])
+            in_dim = h
+        layers.append(nn.Linear(in_dim, 1))
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, x_num, x_cat):
+        # convert categorical variables to embeddings
+        embs = []
+        for i, emb in enumerate(self.embeddings):
+            ids = x_cat[:, i]
+            vecs = emb(ids)
+            embs.append(vecs)
+
+        # concat numeric columns with embedding columns 
+        x = torch.cat([x_num, *embs], dim=1)
+        return self.net(x).squeeze(-1)
+
+class MLP:
+    def __init__(
+            self,
+            numeric=(),
+            categorical=(),
+            hidden_dims=(128,64),
+            dropout=0.1,
+            lr=1e-3,
+            weight_decay=1e-4,
+            batch_size=2048,
+            epochs=10,
+            max_emb_dim=50,
+            random_state=42,
+            device=None
+    ):
+        self.numeric = list(numeric)
+        self.categorical = list(categorical)
+        self.hidden_dims = tuple(hidden_dims)
+        self.dropout = dropout
+        self.lr = lr
+        self.weight_decay = weight_decay
+        self.batch_size = batch_size
+        self.epochs = epochs
+        self.max_emb_dim = max_emb_dim
+        self.random_state = random_state
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+
+        self.num_pipe = make_pipeline(
+            SimpleImputer(strategy="median", add_indicator=True),
+            StandardScaler(),
+        )
+
+        # maps each categorical column's unique values to integer IDs
+        # Unseen categories in validation will be -1
+        # Missing values also -1
+        self.cat_enc = OrdinalEncoder(
+            handle_unknown="use_encoded_value",
+            unknown_value=-1,
+            encoded_missing_value=-1
+        )
+
+        self.net_ = None
+
+    def _transform(self, X, fit=False):
+        """Convert PyArrow table X into (x_num, x_cat) PyTorch tensors"""
+        if self.numeric:
+            num_df = X.select(self.numeric).to_pandas()
+
+            if fit:
+                # Learns stats from X_train and applies them to X_train
+                num_arr = self.num_pipe.fit_transform(num_df)
+            else:
+                # Scales X_val using stats from X_train
+                num_arr = self.num_pipe.transform(num_df)
+            x_num = torch.tensor(num_arr, dtype=torch.float32)
+        else:
+            x_num = torch.empty((len(X), 0), dtype=torch.float32)
+
+        if self.categorical:
+            cat_df = X.select(self.categorical).to_pandas().astype(object)
+
+            if fit:
+                # Learns encodings from X_train and applies them to X_train
+                cat_arr = self.cat_enc.fit_transform(cat_df)
+            else:
+                # Reuse encodings from X_train on X_val
+                cat_arr = self.cat_enc.transform(cat_df)
+
+            # shifts -1 -> 0 for unknown/missing and 0...K-1 for known categories
+            x_cat = torch.tensor(cat_arr + 1, dtype=torch.long)
+        else:
+            x_cat = torch.empty(len(X), 0, dtype=torch.long)
+
+        return x_num, x_cat
+
+    def fit(self, X, y):
+        torch.manual_seed(self.random_state)
+
+        x_num, x_cat = self._transform(X, fit=True)
+        y_t = torch.tensor(np.asarray(y, dtype=np.float32))
+
+        # builds embedding dimensions for each categorical variable
+        # embedding dimension is (num of cats + 1, min(max emb dim, num of cats + 1 // 2))
+        emb_dims = []
+        if self.categorical:
+            for cats in self.cat_enc.categories_:
+                n_cat = len(cats) + 1 # +1 for slot 0 (unknown/missing)
+                dim = min(self.max_emb_dim, (n_cat + 1) // 2)
+                emb_dims.append((n_cat, dim))
+
+        self.net_ = TabularMLP(
+            n_numeric=x_num.shape[1],
+            emb_dims=emb_dims,
+            hidden_dims=self.hidden_dims,
+            dropout=self.dropout,
+        ).to(self.device)
+
+        loader = DataLoader(
+            TensorDataset(x_num, x_cat, y_t),
+            batch_size=self.batch_size,
+            shuffle=True,
+        )
+
+        optimizer = torch.optim.AdamW(
+            self.net_.parameters(), lr=self.lr, weight_decay=self.weight_decay
+        )
+        loss_fn = nn.MSELoss()
+
+        self.history_ = []
+        self.net_.train()
+        for epoch in range(self.epochs):
+            total_sq_error = 0.0
+            for bx_num, bx_cat, by in loader:
+                bx_num = bx_num.to(self.device)
+                bx_cat = bx_cat.to(self.device)
+                by = by.to(self.device)
+
+                optimizer.zero_grad()
+                preds = self.net_(bx_num, bx_cat)   # forward pass
+                loss = loss_fn(preds, by)
+                loss.backward()
+                optimizer.step()
+
+                total_sq_error += loss.item() * len(by)
+            epoch_loss = total_sq_error / len(x_num)
+            epoch_rmse = float(np.sqrt(epoch_loss))
+            self.history_.append({"epoch_train_loss": epoch_loss, "epoch_train_rmse": epoch_rmse})
+            print(f"Epoch {epoch + 1}/{self.epochs} - loss={epoch_loss:.4f}, rmse={epoch_rmse:.4f}")
+        return self
+
+    def predict(self, X):
+        # applies train's saved scaler and category IDs to X
+        x_num, x_cat = self._transform(X, fit=False)
+
+        loader = DataLoader(
+            TensorDataset(x_num, x_cat),
+            batch_size=self.batch_size,
+            shuffle=False,
+        )
+
+        self.net_.eval()
+        preds = []
+        with torch.no_grad():
+            for bx_num, bx_cat in loader:
+                bx_num = bx_num.to(self.device)
+                bx_cat = bx_cat.to(self.device)
+                preds.append(self.net_(bx_num, bx_cat).cpu().numpy())
+
+        return np.concatenate(preds)

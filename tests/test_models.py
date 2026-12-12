@@ -4,6 +4,7 @@ import pytest
 
 from jp_housing_pred.models import (
     LGBM,
+    MLP,
     CatBoost,
     DecisionTree,
     GlobalMean,
@@ -322,7 +323,6 @@ def test_cat_nulls(small_data):
     # Assert
     assert np.all(np.isfinite(preds))
 
-
 def test_cat_process_fills_nulls():
     # Arrange
     X = pa.table({
@@ -339,3 +339,63 @@ def test_cat_process_fills_nulls():
     assert df["pref"].tolist() == ["13", "missing"]
     assert df["has_L"].tolist() == ["True", "missing"]
 
+# ------------ MLP ------------
+def test_mlp_shape(small_data):
+    # Arrange
+    X, y = small_data
+
+    # Act
+    model = MLP(
+        numeric=("area",),
+        categorical=("pref",),
+        epochs=2,
+        batch_size=2,
+        device="cpu",
+    ).fit(X,y)
+    preds = model.predict(X)
+
+    # Assert
+    assert preds.shape == (X.num_rows,)
+    assert np.all(np.isfinite(preds))
+
+def test_mlp_unseen_cat(small_data):
+    # Arrange
+    X, y = small_data
+    X_unseen = pa.table({
+        "area": [70.0],
+        "pref": ["99"]
+    })
+
+    # Act
+    model = MLP(
+        numeric=("area",),
+        categorical=("pref",),
+        epochs=2,
+        batch_size=2,
+        device="cpu",
+    ).fit(X,y)
+    preds = model.predict(X_unseen)
+
+    # Assert
+    assert np.all(np.isfinite(preds))
+
+def test_mlp_nulls(small_data):
+    # Arrange
+    X, y = small_data
+    X_null = pa.table({
+        "area": [70, None, 60, None],
+        "pref": ["13", "13", None, None]
+    })
+
+    # Act
+    model = MLP(
+        numeric=("area",),
+        categorical=("pref",),
+        epochs=2,
+        batch_size=2,
+        device="cpu",
+    ).fit(X,y)
+    preds = model.predict(X_null)
+
+    # Assert
+    assert np.all(np.isfinite(preds))

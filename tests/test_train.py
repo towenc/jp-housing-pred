@@ -6,6 +6,7 @@ import pytest
 
 from jp_housing_pred.models import (
     LGBM,
+    MLP,
     CatBoost,
     DecisionTree,
     GlobalMean,
@@ -149,6 +150,28 @@ def test_build_model_catboost():
     assert params["iterations"] == 50
     assert params["depth"] == 6
 
+def test_build_model_mlp():
+    # Arrange
+    entry = {
+        "name": "mlp",
+        "numeric": ["floor_area", "age"],
+        "categorical": ["pref", "MunicipalityCode"],
+        "hidden_dims": [64, 32],
+        "lr": 0.001,
+        "epochs": 5,
+    }
+
+    # Act
+    model = build_model(entry)
+
+    # Assert
+    assert isinstance(model, MLP)
+    assert model.numeric == ["floor_area", "age"]
+    assert model.categorical == ["pref", "MunicipalityCode"]
+    assert model.hidden_dims == (64, 32)
+    assert model.lr == 0.001
+    assert model.epochs == 5
+
 # ------------ train() ------------
 @pytest.fixture
 def train_env(tmp_path, monkeypatch):
@@ -284,3 +307,4 @@ def test_train_skips_model_by_default(train_env):
     run_id = runs.iloc[0]["run_id"]
     logged_models = mlflow.search_logged_models(filter_string=f"source_run_id = '{run_id}'")
     assert len(logged_models) == 0
+
