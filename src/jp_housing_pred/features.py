@@ -57,9 +57,13 @@ def filter_types(table: pa.Table) -> pa.Table:
     return table.filter(condition)
 
 def drop_non_residential(table: pa.Table) -> pa.Table:
-    """Keep only residential Use (or null) and drop explicity non-residential Purpose"""
+    """Keep only residential Use (or null) and drop explicity non-residential Purpose
+    
+    Purpose is the intended future use. However, dropping non-residental means also dropping
+    properties that were bought cheaply to be used as cheap storage.
+    """
     good_use = pc.field("Use").is_null() | pc.field("Use").isin(KEEP_USES)
-    bad_purpose = pc.coalesce(pc.field("Purpose").isin(DROP_PURPOSES), False)
+    bad_purpose = pc.field("Purpose").isin(DROP_PURPOSES)
     return table.filter(good_use & ~bad_purpose)
 
 
