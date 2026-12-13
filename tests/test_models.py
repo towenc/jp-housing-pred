@@ -287,7 +287,7 @@ def test_lgbm_eval_set_logs_history(small_data):
 
     # Act
     model = LGBM(
-        numeric=("area",), categorical=("pref",), n_estimators=5, min_child_samples=1, min_data_in_bins=1).fit(X, y, eval_set=(X, y)
+        numeric=("area",), categorical=("pref",), n_estimators=5, min_child_samples=1, min_data_in_bin=1).fit(X, y, eval_set=(X, y)
     )
 
     # Assert
@@ -305,12 +305,15 @@ def test_lgbm_early_stopping(small_data):
     model = LGBM(
         numeric=("area",), categorical=("pref",), n_estimators=50,
         early_stopping_rounds=3, learning_rate=0.5,
-        min_child_samples=1, min_data_bin=1, verbose=-1,
+        min_child_samples=1, min_data_in_bin=1, verbose=-1,
     ).fit(X, y, eval_set=(X, y_val))
+    preds = model.predict(X)
 
     # Assert
     assert len(model.history_) < 50
-    assert 1 <= model.best_iteration_ <= len(model.history_)
+    assert len(model.history_) == model.best_iteration_ + 3
+    rmse = float(np.sqrt(np.mean((preds - np.asarray(y_val)) ** 2)))
+    assert rmse == pytest.approx(model.history_[model.best_iteration_ - 1]["iter_val_rmse"])
 
 # ------------ CatBoost ------------
 def test_cat_shape(small_data):
@@ -396,10 +399,13 @@ def test_cat_early_stopping(small_data):
         numeric=("area",), categorical=("pref",), iterations=50,
         early_stopping_rounds=3, learning_rate=0.5, verbose=0,
     ).fit(X, y, eval_set=(X, y_val))
+    preds = model.predict(X)
 
     # Assert
     assert len(model.history_) < 50
-    assert 1 <= model.best_iteration_ <= len(model.history_)
+    assert len(model.history_) == model.best_iteration_ + 3
+    rmse = float(np.sqrt(np.mean((preds - np.asarray(y_val)) ** 2)))
+    assert rmse == pytest.approx(model.history_[model.best_iteration_ - 1]["iter_val_rmse"])
 
 # ------------ MLP ------------
 def test_mlp_shape(small_data):
