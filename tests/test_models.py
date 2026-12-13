@@ -399,3 +399,49 @@ def test_mlp_nulls(small_data):
 
     # Assert
     assert np.all(np.isfinite(preds))
+
+def test_mlp_eval_set_logs_val_history(small_data):
+    # Arrange
+    X, y = small_data
+
+    # Act
+    model = MLP(
+        numeric=("area",),
+        categorical=("pref",),
+        epochs=3,
+        batch_size=2,
+        device="cpu",
+    ).fit(X, y, eval_set=(X, y))
+    preds = model.predict(X)
+
+    # Assert
+    assert len(model.history_) == 3
+    for row in model.history_:
+        assert set(row.keys()) == {
+            "epoch_train_loss", "epoch_train_rmse", "epoch_val_loss", "epoch_val_rmse"
+        }
+    assert 1 <= model.best_epoch_ <= 3
+
+    # Verify that best-epoch weights are restored
+    rmse = float(np.sqrt(np.mean((preds - np.asarray(y)) ** 2)))
+    assert rmse == pytest.approx(model.history_[model.best_epoch_ - 1]["epoch_val_rmse"], rel=1e-4)
+
+def test_mlp_early_stopping(small_data):
+    # Arrange
+    X, y = small_data
+
+    # Act (lr=0.0 means val loss never improves after epoch 1 -> stops after patience=2)
+    model = MLP(
+        numeric=("area",),
+        categorical=("pref",),
+        epochs=20,
+        patience=2,
+        lr=0.0,
+        batch_size=2,
+        device="cpu",
+    ).fit(X, y, eval_set=(X, y))
+
+    # Assert
+    assert len(model.history_) == 3
+    assert model.best_epoch_ == 1   
+

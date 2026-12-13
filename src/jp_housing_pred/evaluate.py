@@ -1,3 +1,4 @@
+import inspect
 import time
 
 import numpy as np
@@ -40,6 +41,10 @@ def evaluate(model, train, val):
     # start counting time for model training
     t0 = time.perf_counter()
     model.fit(X_train, y_train)
+    if "eval_set" in inspect.signature(model.fit).parameters:
+        model.fit(X_train, y_train, eval_set=(X_val, y_val))
+    else:
+        model.fit(X_train, y_train)
     # stop counting time for model training
     fit_seconds = time.perf_counter() - t0
 

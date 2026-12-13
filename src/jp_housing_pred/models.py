@@ -221,6 +221,7 @@ class MLP:
             weight_decay=1e-4,
             batch_size=2048,
             epochs=10,
+            patience=5,
             max_emb_dim=50,
             random_state=42,
             device=None
@@ -233,6 +234,7 @@ class MLP:
         self.weight_decay = weight_decay
         self.batch_size = batch_size
         self.epochs = epochs
+        self.patience = patience
         self.max_emb_dim = max_emb_dim
         self.random_state = random_state
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -285,7 +287,21 @@ class MLP:
 
         return x_num, x_cat
 
-    def fit(self, X, y):
+    def _eval_loss(self, x_num, x_cat, y_t, loss_fn):
+        """Compute average MSE loss on (x_num, x_cat, y_t) in eval mode"""
+
+        self.net_.eval()
+        total_sq_error = torch.zeros((), device=self.device)
+        with torch.no_grad():
+            for i in range(0, len(x_num), self.batch_size):
+                bx_num = x_num[i : i + self.batch_size]
+                bx_cat = x_cat[i : i + self.batch_size]
+                by = y_t[i: i + self.batch_size]
+                loss = loss_fn(self.net_(bx_num, bx_cat), by)
+                total_sq_error += loss * len(by)
+            return total_sq_error.item() / len(x_num)
+
+    def fit(self, X, y, eval_set=None):
         torch.manual_seed(self.random_state)
 
         x_num, x_cat = self._transform(X, fit=True)
@@ -321,9 +337,21 @@ class MLP:
         y_t = y_t.to(self.device)
         n = len(x_num)
 
+        if eval_set is not None:
+            X_val, y_val = eval_set
+            xv_num, xv_cat = self._transform(X_val, fit=False)
+            xv_num = xv_num.to(self.device)
+            xv_cat = xv_cat.to(self.device)
+            yv_t = torch.tensor(np.asarray(y_val, dtype=np.float32), device=self.device)
+
+        best_val_loss = float("inf")
+        best_state = None
+        epochs_no_improve = 0
+        self.best_epoch_ = None
         self.history_ = []
-        self.net_.train()
+
         for epoch in range(self.epochs):
+            self.net_.train()   # reset train mode after each epoch after _eval_loss()
             total_sq_error = torch.zeros((), device=self.device)    # keeps sum on GPU to avoid per-batch CPU sync
             perm = torch.randperm(n, device=self.device)   # shuffles indexes so batches are shuffled
             for i in range(0, n, self.batch_size):
@@ -343,8 +371,36 @@ class MLP:
                 total_sq_error += loss.detach() * len(by)   # detach() drops autograd graph so VRAM isnt held
             epoch_loss = total_sq_error.item() / n          # done outside for loop so GPU and CPU sync only once per epoch
             epoch_rmse = float(np.sqrt(epoch_loss))
-            self.history_.append({"epoch_train_loss": epoch_loss, "epoch_train_rmse": epoch_rmse})
-            print(f"Epoch {epoch + 1}/{self.epochs} - loss={epoch_loss:.4f}, rmse={epoch_rmse:.4f}")
+            record = {"epoch_train_loss": epoch_loss, "epoch_train_rmse": epoch_rmse}
+
+            if eval_set is not None:
+                val_loss = self._eval_loss(xv_num, xv_cat, yv_t, loss_fn)
+                val_rmse = float(np.sqrt(val_loss))
+                record["epoch_val_loss"] = val_loss
+                record["epoch_val_rmse"] = val_rmse
+
+                if val_loss < best_val_loss:
+                    best_val_loss = val_loss
+                    # save weights, bias and embeddings
+                    best_state = {k: v.detach().cpu().clone() for k, v in self.net_.state_dict().items()}
+                    self.best_epoch_ = epoch + 1
+                    epochs_no_improve = 0
+                else:
+                    epochs_no_improve += 1
+
+                print(f"Epoch {epoch + 1}/{self.epochs} - train_rmse={epoch_rmse:.4f}, val_rmse={val_rmse:.4f}")
+            else:
+                print(f"Epoch {epoch + 1}/{self.epochs} - train_rmse={epoch_rmse:.4f}")
+
+            self.history_.append(record)
+
+            if eval_set is not None and self.patience is not None and epochs_no_improve >= self.patience:
+                print(f"Early stopping at epoch {epoch + 1} (best epoch: {self.best_epoch_})")
+                break
+
+        if best_state is not None:
+            self.net_.load_state_dict(best_state)
+
         return self
 
     def predict(self, X):

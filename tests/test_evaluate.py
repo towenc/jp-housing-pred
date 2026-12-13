@@ -102,3 +102,24 @@ def test_evaluate():
     assert result["val_mae"] == pytest.approx(np.mean(val["log_price"].to_numpy())), "evaluate does not score on y_val"
     # check that preds_val is outputted
     assert np.array_equal(preds_val, np.zeros(len(val)))
+
+class EvalSetStubModel(StubModel):
+    def fit(self, X, y, eval_set=None):
+        self.eval_set = eval_set
+        return super().fit(X, y)
+
+def test_evaluate_passes_eval_set():
+    # Arrange
+    train = pa.table({"area": [50, 70, 90], "log_price": [17.0, 17.5, 16.5]})
+    val = pa.table({"area": [80, 100], "log_price": [17.2, 16.8]})
+    model = EvalSetStubModel()
+
+    # Act
+    evaluate(model, train, val)
+
+    # Assert
+    assert model.eval_set is not None
+    X_val, y_val = model.eval_set
+    assert len(X_val) == len(val)
+    assert "log_price" not in X_val.column_names
+    assert y_val.to_pylist() == pytest.approx([17.2, 16.8])
