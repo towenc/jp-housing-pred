@@ -281,6 +281,40 @@ def test_lgbm_cat_idx():
     # Assert
     assert model.cat_idx == [3, 4]
 
+def test_lgbm_eval_set_logs_history(small_data):
+    # Arrange
+    X, y = small_data
+
+    # Act
+    model = LGBM(
+        numeric=("area",), categorical=("pref",), n_estimators=5, min_child_samples=1, min_data_in_bin=1).fit(X, y, eval_set=(X, y)
+    )
+
+    # Assert
+    assert len(model.history_) == 5
+    for row in model.history_:
+        assert set(row.keys()) == {"iter_train_rmse", "iter_val_rmse"}
+    assert model.best_iteration_ == 5
+
+def test_lgbm_early_stopping(small_data):
+    # Arrange
+    X, y = small_data
+    y_val = pa.array([-10.0, -12.0, -14.0, -16.0, -8.0])
+
+    # Act
+    model = LGBM(
+        numeric=("area",), categorical=("pref",), n_estimators=50,
+        early_stopping_rounds=3, learning_rate=0.5,
+        min_child_samples=1, min_data_in_bin=1, verbose=-1,
+    ).fit(X, y, eval_set=(X, y_val))
+    preds = model.predict(X)
+
+    # Assert
+    assert len(model.history_) < 50
+    assert len(model.history_) == model.best_iteration_ + 3
+    rmse = float(np.sqrt(np.mean((preds - np.asarray(y_val)) ** 2)))
+    assert rmse == pytest.approx(model.history_[model.best_iteration_ - 1]["iter_val_rmse"])
+
 # ------------ CatBoost ------------
 def test_cat_shape(small_data):
     # Arrage
@@ -338,6 +372,40 @@ def test_cat_process_fills_nulls():
     # Assert
     assert df["pref"].tolist() == ["13", "missing"]
     assert df["has_L"].tolist() == ["True", "missing"]
+
+def test_cat_eval_set_logs_history(small_data):
+    # Arrange
+    X, y = small_data
+
+    # Act
+    model = CatBoost(
+        numeric=("area",), categorical=("pref",), iterations=5, verbose=0,
+    ).fit(X, y, eval_set=(X, y))
+
+    # Assert
+    assert len(model.history_) == 5
+    for row in model.history_:
+        assert set(row.keys()) == {"iter_train_rmse", "iter_val_rmse"}
+    assert 1 <= model.best_iteration_ <= 5
+
+
+def test_cat_early_stopping(small_data):
+    # Arrange
+    X, y = small_data
+    y_val = pa.array([-10.0, -12.0, -14.0, -16.0, -8.0])
+
+    # Act
+    model = CatBoost(
+        numeric=("area",), categorical=("pref",), iterations=50,
+        early_stopping_rounds=3, learning_rate=0.5, verbose=0,
+    ).fit(X, y, eval_set=(X, y_val))
+    preds = model.predict(X)
+
+    # Assert
+    assert len(model.history_) < 50
+    assert len(model.history_) == model.best_iteration_ + 3
+    rmse = float(np.sqrt(np.mean((preds - np.asarray(y_val)) ** 2)))
+    assert rmse == pytest.approx(model.history_[model.best_iteration_ - 1]["iter_val_rmse"])
 
 # ------------ MLP ------------
 def test_mlp_shape(small_data):
@@ -399,3 +467,49 @@ def test_mlp_nulls(small_data):
 
     # Assert
     assert np.all(np.isfinite(preds))
+
+def test_mlp_eval_set_logs_val_history(small_data):
+    # Arrange
+    X, y = small_data
+
+    # Act
+    model = MLP(
+        numeric=("area",),
+        categorical=("pref",),
+        epochs=3,
+        batch_size=2,
+        device="cpu",
+    ).fit(X, y, eval_set=(X, y))
+    preds = model.predict(X)
+
+    # Assert
+    assert len(model.history_) == 3
+    for row in model.history_:
+        assert set(row.keys()) == {
+            "epoch_train_loss", "epoch_train_rmse", "epoch_val_loss", "epoch_val_rmse"
+        }
+    assert 1 <= model.best_epoch_ <= 3
+
+    # Verify that best-epoch weights are restored
+    rmse = float(np.sqrt(np.mean((preds - np.asarray(y)) ** 2)))
+    assert rmse == pytest.approx(model.history_[model.best_epoch_ - 1]["epoch_val_rmse"], rel=1e-4)
+
+def test_mlp_early_stopping(small_data):
+    # Arrange
+    X, y = small_data
+
+    # Act (lr=0.0 means val loss never improves after epoch 1 -> stops after patience=2)
+    model = MLP(
+        numeric=("area",),
+        categorical=("pref",),
+        epochs=20,
+        patience=2,
+        lr=0.0,
+        batch_size=2,
+        device="cpu",
+    ).fit(X, y, eval_set=(X, y))
+
+    # Assert
+    assert len(model.history_) == 3
+    assert model.best_epoch_ == 1   
+

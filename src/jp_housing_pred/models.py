@@ -3,7 +3,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import torch
 from catboost import CatBoostRegressor
-from lightgbm import LGBMRegressor
+from lightgbm import LGBMRegressor, early_stopping
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.impute import SimpleImputer
@@ -127,8 +127,9 @@ class LGBM:
     For numerical columns, no preprocessing (passthrough)
     For categorical columns, ordinal encoding done to prevent sparse rows from OneHotEncoding
     """
-    def __init__(self, numeric=(), categorical=(), **params):
+    def __init__(self, numeric=(), categorical=(), early_stopping_rounds=None, **params):
         self.cols = [*numeric, *categorical]
+        self.early_stopping_rounds = early_stopping_rounds
         pre = ColumnTransformer([
             ("num", "passthrough", list(numeric)),
             ("cat", OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=np.nan), list(categorical))
@@ -139,17 +140,54 @@ class LGBM:
         ])
         self.cat_idx = list(range(len(numeric), len(numeric) + len(categorical)))
 
-    def fit(self, X, y):
-        self.pipe.fit(X.select(self.cols).to_pandas(), y, lgbm__categorical_feature=self.cat_idx)
+    def fit(self, X, y, eval_set=None):
+        pre = self.pipe.named_steps["pre"]
+        est = self.pipe.named_steps["lgbm"]
+
+        X_tr = pre.fit_transform(X.select(self.cols).to_pandas())
+        y_tr = np.asarray(y)
+
+        if eval_set is not None:
+            X_val, y_val = eval_set
+            X_va = pre.transform(X_val.select(self.cols).to_pandas())
+            y_va = np.asarray(y_val)
+
+            callbacks = (
+                [early_stopping(self.early_stopping_rounds, verbose=False)]
+                if self.early_stopping_rounds is not None
+                else None
+            )
+            est.fit(
+                X_tr,
+                y_tr,
+                eval_set=[(X_tr, y_tr), (X_va, y_va)],
+                eval_names=["train", "val"],
+                eval_metric="rmse",
+                categorical_feature=self.cat_idx,
+                callbacks=callbacks,
+            )
+            train_curve = est.evals_result_["train"]["rmse"]
+            val_curve = est.evals_result_["val"]["rmse"]
+            self.history_ = [
+                {"iter_train_rmse": float(tr), "iter_val_rmse": float(va)}
+                for tr, va in zip(train_curve, val_curve)
+            ]
+            self.best_iteration_ = est.best_iteration_ or len(val_curve)
+        else:
+            est.fit(X_tr, y_tr, categorical_feature=self.cat_idx)
+            self.history_ = []
+            self.best_iteration_ = None
+
         return self
 
     def predict(self, X):
         return self.pipe.predict(X.select(self.cols).to_pandas())
 
 class CatBoost:
-    def __init__(self, numeric=(), categorical=(), **params):
+    def __init__(self, numeric=(), categorical=(), early_stopping_rounds=None, **params):
         self.cols = [*numeric, *categorical]
         self.categorical = list(categorical)
+        self.early_stopping_rounds = early_stopping_rounds
         self.model = CatBoostRegressor(
             cat_features=self.categorical,
             allow_writing_files=False,
@@ -157,15 +195,38 @@ class CatBoost:
         )
 
     def cat_process(self, X):
-        """CatBoost needs categorical columns as text or whole numbers and no None.
-        """
+        """CatBoost needs categorical columns as text or whole numbers and no None."""
         df = X.select(self.cols).to_pandas()
         df[self.categorical] = df[self.categorical].fillna("missing")
         df[self.categorical] = df[self.categorical].astype(str)
         return df
 
-    def fit(self, X, y):
-        self.model.fit(self.cat_process(X), np.asarray(y))
+    def fit(self, X, y, eval_set=None):
+        X_tr = self.cat_process(X)
+        y_tr = np.asarray(y)
+
+        if eval_set is not None:
+            X_val, y_val = eval_set
+            self.model.fit(
+                X_tr,
+                y_tr,
+                eval_set=(self.cat_process(X_val), np.asarray(y_val)),
+                early_stopping_rounds=self.early_stopping_rounds,
+                use_best_model=True,  # restores best iteration automatically
+            )
+            res = self.model.get_evals_result()
+            self.history_ = [
+                {"iter_train_rmse": float(tr), "iter_val_rmse": float(va)}
+
+                for tr, va in zip(res["learn"]["RMSE"], res["validation"]["RMSE"])
+            ]
+            self.best_iteration_ = self.model.get_best_iteration() + 1  # CatBoost is 0-indexed
+        else:
+            self.model.fit(X_tr, y_tr)
+            res = self.model.get_evals_result()
+            self.history_ = [{"iter_train_rmse": float(tr)} for tr in res["learn"]["RMSE"]]
+            self.best_iteration_ = None
+
         return self
 
     def predict(self, X):
@@ -221,6 +282,7 @@ class MLP:
             weight_decay=1e-4,
             batch_size=2048,
             epochs=10,
+            patience=5,
             max_emb_dim=50,
             random_state=42,
             device=None
@@ -233,6 +295,7 @@ class MLP:
         self.weight_decay = weight_decay
         self.batch_size = batch_size
         self.epochs = epochs
+        self.patience = patience
         self.max_emb_dim = max_emb_dim
         self.random_state = random_state
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -285,7 +348,21 @@ class MLP:
 
         return x_num, x_cat
 
-    def fit(self, X, y):
+    def _eval_loss(self, x_num, x_cat, y_t, loss_fn):
+        """Compute average MSE loss on (x_num, x_cat, y_t) in eval mode"""
+
+        self.net_.eval()
+        total_sq_error = torch.zeros((), device=self.device)
+        with torch.no_grad():
+            for i in range(0, len(x_num), self.batch_size):
+                bx_num = x_num[i : i + self.batch_size]
+                bx_cat = x_cat[i : i + self.batch_size]
+                by = y_t[i: i + self.batch_size]
+                loss = loss_fn(self.net_(bx_num, bx_cat), by)
+                total_sq_error += loss * len(by)
+            return total_sq_error.item() / len(x_num)
+
+    def fit(self, X, y, eval_set=None):
         torch.manual_seed(self.random_state)
 
         x_num, x_cat = self._transform(X, fit=True)
@@ -321,9 +398,21 @@ class MLP:
         y_t = y_t.to(self.device)
         n = len(x_num)
 
+        if eval_set is not None:
+            X_val, y_val = eval_set
+            xv_num, xv_cat = self._transform(X_val, fit=False)
+            xv_num = xv_num.to(self.device)
+            xv_cat = xv_cat.to(self.device)
+            yv_t = torch.tensor(np.asarray(y_val, dtype=np.float32), device=self.device)
+
+        best_val_loss = float("inf")
+        best_state = None
+        epochs_no_improve = 0
+        self.best_epoch_ = None
         self.history_ = []
-        self.net_.train()
+
         for epoch in range(self.epochs):
+            self.net_.train()   # reset train mode after each epoch after _eval_loss()
             total_sq_error = torch.zeros((), device=self.device)    # keeps sum on GPU to avoid per-batch CPU sync
             perm = torch.randperm(n, device=self.device)   # shuffles indexes so batches are shuffled
             for i in range(0, n, self.batch_size):
@@ -343,8 +432,36 @@ class MLP:
                 total_sq_error += loss.detach() * len(by)   # detach() drops autograd graph so VRAM isnt held
             epoch_loss = total_sq_error.item() / n          # done outside for loop so GPU and CPU sync only once per epoch
             epoch_rmse = float(np.sqrt(epoch_loss))
-            self.history_.append({"epoch_train_loss": epoch_loss, "epoch_train_rmse": epoch_rmse})
-            print(f"Epoch {epoch + 1}/{self.epochs} - loss={epoch_loss:.4f}, rmse={epoch_rmse:.4f}")
+            record = {"epoch_train_loss": epoch_loss, "epoch_train_rmse": epoch_rmse}
+
+            if eval_set is not None:
+                val_loss = self._eval_loss(xv_num, xv_cat, yv_t, loss_fn)
+                val_rmse = float(np.sqrt(val_loss))
+                record["epoch_val_loss"] = val_loss
+                record["epoch_val_rmse"] = val_rmse
+
+                if val_loss < best_val_loss:
+                    best_val_loss = val_loss
+                    # save weights, bias and embeddings
+                    best_state = {k: v.detach().cpu().clone() for k, v in self.net_.state_dict().items()}
+                    self.best_epoch_ = epoch + 1
+                    epochs_no_improve = 0
+                else:
+                    epochs_no_improve += 1
+
+                print(f"Epoch {epoch + 1}/{self.epochs} - train_rmse={epoch_rmse:.4f}, val_rmse={val_rmse:.4f}")
+            else:
+                print(f"Epoch {epoch + 1}/{self.epochs} - train_rmse={epoch_rmse:.4f}")
+
+            self.history_.append(record)
+
+            if eval_set is not None and self.patience is not None and epochs_no_improve >= self.patience:
+                print(f"Early stopping at epoch {epoch + 1} (best epoch: {self.best_epoch_})")
+                break
+
+        if best_state is not None:
+            self.net_.load_state_dict(best_state)
+
         return self
 
     def predict(self, X):
