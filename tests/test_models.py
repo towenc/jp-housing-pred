@@ -281,6 +281,37 @@ def test_lgbm_cat_idx():
     # Assert
     assert model.cat_idx == [3, 4]
 
+def test_lgbm_eval_set_logs_history(small_data):
+    # Arrange
+    X, y = small_data
+
+    # Act
+    model = LGBM(
+        numeric=("area",), categorical=("pref",), n_estimators=5, min_child_samples=1, min_data_in_bins=1).fit(X, y, eval_set=(X, y)
+    )
+
+    # Assert
+    assert len(model.history_) == 5
+    for row in model.history_:
+        assert set(row.keys()) == {"iter_train_rmse", "iter_val_rmse"}
+    assert model.best_iteration_ == 5
+
+def test_lgbm_early_stopping(small_data):
+    # Arrange
+    X, y = small_data
+    y_val = pa.array([-10.0, -12.0, -14.0, -16.0, -8.0])
+
+    # Act
+    model = LGBM(
+        numeric=("area",), categorical=("pref",), n_estimators=50,
+        early_stopping_rounds=3, learning_rate=0.5,
+        min_child_samples=1, min_data_bin=1, verbose=-1,
+    ).fit(X, y, eval_set=(X, y_val))
+
+    # Assert
+    assert len(model.history_) < 50
+    assert 1 <= model.best_iteration_ <= len(model.history_)
+
 # ------------ CatBoost ------------
 def test_cat_shape(small_data):
     # Arrage
@@ -338,6 +369,37 @@ def test_cat_process_fills_nulls():
     # Assert
     assert df["pref"].tolist() == ["13", "missing"]
     assert df["has_L"].tolist() == ["True", "missing"]
+
+def test_cat_eval_set_logs_history(small_data):
+    # Arrange
+    X, y = small_data
+
+    # Act
+    model = CatBoost(
+        numeric=("area",), categorical=("pref",), iterations=5, verbose=0,
+    ).fit(X, y, eval_set=(X, y))
+
+    # Assert
+    assert len(model.history_) == 5
+    for row in model.history_:
+        assert set(row.keys()) == {"iter_train_rmse", "iter_val_rmse"}
+    assert 1 <= model.best_iteration_ <= 5
+
+
+def test_cat_early_stopping(small_data):
+    # Arrange
+    X, y = small_data
+    y_val = pa.array([-10.0, -12.0, -14.0, -16.0, -8.0])
+
+    # Act
+    model = CatBoost(
+        numeric=("area",), categorical=("pref",), iterations=50,
+        early_stopping_rounds=3, learning_rate=0.5, verbose=0,
+    ).fit(X, y, eval_set=(X, y_val))
+
+    # Assert
+    assert len(model.history_) < 50
+    assert 1 <= model.best_iteration_ <= len(model.history_)
 
 # ------------ MLP ------------
 def test_mlp_shape(small_data):

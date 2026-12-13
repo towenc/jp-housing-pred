@@ -3,7 +3,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import torch
 from catboost import CatBoostRegressor
-from lightgbm import LGBMRegressor
+from lightgbm import LGBMRegressor, early_stopping
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.impute import SimpleImputer
@@ -127,8 +127,9 @@ class LGBM:
     For numerical columns, no preprocessing (passthrough)
     For categorical columns, ordinal encoding done to prevent sparse rows from OneHotEncoding
     """
-    def __init__(self, numeric=(), categorical=(), **params):
+    def __init__(self, numeric=(), categorical=(), early_stopping_rounds=None, **params):
         self.cols = [*numeric, *categorical]
+        self.early_stopping_rounds = early_stopping_rounds
         pre = ColumnTransformer([
             ("num", "passthrough", list(numeric)),
             ("cat", OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=np.nan), list(categorical))
@@ -139,17 +140,54 @@ class LGBM:
         ])
         self.cat_idx = list(range(len(numeric), len(numeric) + len(categorical)))
 
-    def fit(self, X, y):
-        self.pipe.fit(X.select(self.cols).to_pandas(), y, lgbm__categorical_feature=self.cat_idx)
+    def fit(self, X, y, eval_set=None):
+        pre = self.pipe.named_steps["pre"]
+        est = self.pipe.named_steps["lgbm"]
+
+        X_tr = pre.fit_transform(X.select(self.cols).to_pandas())
+        y_tr = np.asarray(y)
+
+        if eval_set is not None:
+            X_val, y_val = eval_set
+            X_va = pre.transform(X_val.select(self.cols).to_pandas())
+            y_va = np.asarray(y_val)
+
+            callbacks = (
+                [early_stopping(self.early_stopping_rounds, verbose=False)]
+                if self.early_stopping_rounds is not None
+                else None
+            )
+            est.fit(
+                X_tr,
+                y_tr,
+                eval_set=[(X_tr, y_tr), (X_va, y_va)],
+                eval_names=["train", "val"],
+                eval_metric="rmse",
+                categorical_feature=self.cat_idx,
+                callbacks=callbacks,
+            )
+            train_curve = est.evals_result_["train"]["rmse"]
+            val_curve = est.evals_result_["val"]["rmse"]
+            self.history_ = [
+                {"iter_train_rmse": float(tr), "iter_val_rmse": float(va)}
+                for tr, va in zip(train_curve, val_curve)
+            ]
+            self.best_iteration_ = est.best_iteration_ or len(val_curve)
+        else:
+            est.fit(X_tr, y_tr, categorical_feature=self.cat_idx)
+            self.history_ = []
+            self.best_iteration_ = None
+
         return self
 
     def predict(self, X):
         return self.pipe.predict(X.select(self.cols).to_pandas())
 
 class CatBoost:
-    def __init__(self, numeric=(), categorical=(), **params):
+    def __init__(self, numeric=(), categorical=(), early_stopping_rounds=None, **params):
         self.cols = [*numeric, *categorical]
         self.categorical = list(categorical)
+        self.early_stopping_rounds = early_stopping_rounds
         self.model = CatBoostRegressor(
             cat_features=self.categorical,
             allow_writing_files=False,
@@ -157,15 +195,38 @@ class CatBoost:
         )
 
     def cat_process(self, X):
-        """CatBoost needs categorical columns as text or whole numbers and no None.
-        """
+        """CatBoost needs categorical columns as text or whole numbers and no None."""
         df = X.select(self.cols).to_pandas()
         df[self.categorical] = df[self.categorical].fillna("missing")
         df[self.categorical] = df[self.categorical].astype(str)
         return df
 
-    def fit(self, X, y):
-        self.model.fit(self.cat_process(X), np.asarray(y))
+    def fit(self, X, y, eval_set=None):
+        X_tr = self.cat_process(X)
+        y_tr = np.asarray(y)
+
+        if eval_set is not None:
+            X_val, y_val = eval_set
+            self.model.fit(
+                X_tr,
+                y_tr,
+                eval_set=(self.cat_process(X_val), np.asarray(y_val)),
+                early_stopping_rounds=self.early_stopping_rounds,
+                use_best_model=True,  # restores best iteration automatically
+            )
+            res = self.model.get_evals_result()
+            self.history_ = [
+                {"iter_train_rmse": float(tr), "iter_val_rmse": float(va)}
+
+                for tr, va in zip(res["learn"]["RMSE"], res["validation"]["RMSE"])
+            ]
+            self.best_iteration_ = self.model.get_best_iteration() + 1  # CatBoost is 0-indexed
+        else:
+            self.model.fit(X_tr, y_tr)
+            res = self.model.get_evals_result()
+            self.history_ = [{"iter_train_rmse": float(tr)} for tr in res["learn"]["RMSE"]]
+            self.best_iteration_ = None
+
         return self
 
     def predict(self, X):
