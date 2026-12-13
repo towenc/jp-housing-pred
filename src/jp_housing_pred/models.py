@@ -13,6 +13,7 @@ from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
 from sklearn.tree import DecisionTreeRegressor
 from torch import nn
 
+
 # Baselines
 class GlobalMean:
     """Simply predicts the global mean of the target variable"""
