@@ -7,7 +7,9 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
+import pyarrow.parquet as pq
 
+from jp_housing_pred.geo import DISTRICT_GEO_PATH, GEO_COLUMNS
 from jp_housing_pred.transform import PARTITIONING
 
 # ----- Constants -----
@@ -169,11 +171,20 @@ def add_log_price(table: pa.Table) -> pa.Table:
     log_price = pc.ln(table["TradePrice"])
     table = table.append_column("log_price", log_price)
 
-    return table   
+    return table 
 
+def join_geo(table: pa.Table, geo_table: pa.Table | None) -> pa.Table:
+    """Left-join district geo & station features on (MunicipalityCode, DistrictCode)."""
+    if isinstance(table, pa.RecordBatch):
+        table = pa.Table.from_batches([table])
+    if geo_table is None:
+        for col in GEO_COLUMNS:
+            table = table.append_column(col, pa.nulls(len(table), type=pa.float64()))
+        return table
+    return table.join(geo_table, keys=["MunicipalityCode", "DistrictCode"], join_type="left outer")
 
 # ----- Pipeline -----
-def build_gold(table: pa.Table) -> pa.Table:
+def build_gold(table: pa.Table, geo_table: pa.Table | None = None) -> pa.Table:
     """Silver -> gold steps, in the order they must run"""
     table = filter_types(table)
     table = drop_non_residential(table)
@@ -185,15 +196,20 @@ def build_gold(table: pa.Table) -> pa.Table:
     table = parse_floor_plan(table)
     table = add_age(table)
     table = add_log_price(table)
+    table = join_geo(table, geo_table)
     return table.select(GOLD_COLUMNS)
 
-
-def silver_to_gold(silver_folder: Path, output_folder: Path) -> None:
+def silver_to_gold(silver_folder: Path, output_folder: Path, geo_path: Path | None = DISTRICT_GEO_PATH) -> None:
     """Builds gold from silver batch by batch, keeping hive partitions"""
     silver = ds.dataset(silver_folder, format="parquet", partitioning=PARTITIONING)
+    geo_table = pq.read_table(geo_path) if geo_path is not None and geo_path.exists() else None
 
-    gold_schema = build_gold(silver.head(0)).schema
-    batches = (build_gold(batch) for batch in silver.to_batches())
+    gold_schema = build_gold(silver.head(0), geo_table).schema
+    batches = (
+        rb
+        for batch in silver.to_batches()
+        for rb in build_gold(batch, geo_table).to_batches()
+    )
 
     ds.write_dataset(
         batches,
@@ -203,7 +219,6 @@ def silver_to_gold(silver_folder: Path, output_folder: Path) -> None:
         partitioning=PARTITIONING,
         existing_data_behavior="delete_matching",
     )
-
 
 if __name__ == "__main__":
     print("Silver -> Gold Conversion...")

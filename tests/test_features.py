@@ -4,8 +4,7 @@ import pyarrow as pa
 import pyarrow.dataset as ds
 import pytest
 
-from jp_housing_pred import features, transform
-
+from jp_housing_pred import features, geo, transform
 
 # ------------ filter_types() ------------
 def test_filter_types():
@@ -244,6 +243,31 @@ def test_add_log_price():
     assert result.column("TradePrice").to_pylist() == [10000000, 25000000, None]
     assert result.column("log_price").to_pylist() == pytest.approx(expected_log_price)
 
+# ------------ test_join_geo() ------------
+def test_join_geo():
+    # Arrange
+    table = pa.table({
+        "MunicipalityCode": pa.array(["13101", "99999"], type=pa.string()),
+        "DistrictCode": pa.array(["13101001", "99999001"], type=pa.string()),
+    })
+    geo_table = pa.table({
+        "MunicipalityCode": ["13101"],
+        "DistrictCode": ["13101001"],
+        "lat": [35.68],
+        "lon": [139.76],
+        "dist_nearest_station_km": [0.2],
+        "nearest_station_passengers": [800000.0],
+        "dist_major_station_km": [0.2],
+        "n_stations_2km": [15.0],
+    }, schema=geo.GEO_SCHEMA)
+
+    # Act
+    result = features.join_geo(table, geo_table)
+
+    # Assert
+    assert result["lat"].to_pylist() == [35.68, None]
+    assert result["dist_nearest_station_km"].to_pylist() == [0.2, None]
+
 # ------------ build_gold() ------------
 SILVER_SCHEMA = pa.schema([
     ("PriceCategory", pa.string()),
@@ -344,7 +368,7 @@ def test_silver_to_gold(tmp_path):
     ds.write_dataset(table, silver, format="parquet", partitioning=transform.PARTITIONING)
 
     # Act
-    features.silver_to_gold(silver, gold)
+    features.silver_to_gold(silver, gold, geo_path=None)
     result = read_gold(gold).sort_by("pref")
 
     # Assert
