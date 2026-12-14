@@ -6,6 +6,7 @@ import pytest
 
 from jp_housing_pred import features, geo, transform
 
+
 # ------------ filter_types() ------------
 def test_filter_types():
     # Arrange

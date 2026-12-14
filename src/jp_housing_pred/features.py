@@ -50,7 +50,8 @@ GOLD_COLUMNS: list[str] = ["log_price",
                             "n_rooms", "has_L", "has_D", "has_K", "has_S", "is_open_floor",
                             "age", "new_build", "prewar", "Structure", "Renovation",
                             "CityPlanning", "CoverageRatio", "FloorAreaRatio",
-                            "LandShape", "Frontage", "Direction", "Classification", "Breadth"
+                            "LandShape", "Frontage", "Direction", "Classification", "Breadth",
+                            *GEO_COLUMNS,
 ]   
 
 def filter_types(table: pa.Table) -> pa.Table:
