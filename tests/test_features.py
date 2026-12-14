@@ -2,9 +2,10 @@ import math
 
 import pyarrow as pa
 import pyarrow.dataset as ds
+import pyarrow.parquet as pq
 import pytest
 
-from jp_housing_pred import features, transform
+from jp_housing_pred import features, geo, transform
 
 
 # ------------ filter_types() ------------
@@ -244,6 +245,54 @@ def test_add_log_price():
     assert result.column("TradePrice").to_pylist() == [10000000, 25000000, None]
     assert result.column("log_price").to_pylist() == pytest.approx(expected_log_price)
 
+# ------------ test_join_geo() ------------
+def test_join_geo():
+    # Arrange
+    table = pa.table({
+        "MunicipalityCode": pa.array(["13101", "99999"], type=pa.string()),
+        "DistrictCode": pa.array(["13101001", "99999001"], type=pa.string()),
+    })
+    geo_table = pa.table({
+        "MunicipalityCode": ["13101"],
+        "DistrictCode": ["13101001"],
+        "lat": [35.68],
+        "lon": [139.76],
+        "dist_nearest_station_km": [0.2],
+        "nearest_station_passengers": [800000.0],
+        "dist_major_station_km": [0.2],
+        "n_stations_2km": [15.0],
+    }, schema=geo.GEO_SCHEMA)
+
+    # Act
+    result = features.join_geo(table, geo_table).sort_by("MunicipalityCode")
+
+    # Assert
+    assert result["MunicipalityCode"].to_pylist() == ["13101", "99999"]
+    assert result["lat"].to_pylist() == [35.68, None]
+    assert result["dist_nearest_station_km"].to_pylist() == [0.2, None]
+
+
+def test_join_geo_rejects_duplicate_keys():
+    # Arrange
+    table = pa.table({
+        "MunicipalityCode": pa.array(["13101"], type=pa.string()),
+        "DistrictCode": pa.array(["13101001"], type=pa.string()),
+    })
+    dup_geo = pa.table({
+        "MunicipalityCode": ["13101", "13101"],
+        "DistrictCode": ["13101001", "13101001"],
+        "lat": [35.68, 35.69],
+        "lon": [139.76, 139.77],
+        "dist_nearest_station_km": [0.2, 0.3],
+        "nearest_station_passengers": [800000.0, 800000.0],
+        "dist_major_station_km": [0.2, 0.3],
+        "n_stations_2km": [15.0, 15.0],
+    }, schema=geo.GEO_SCHEMA)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="unique"):
+        features.join_geo(table, dup_geo)
+
 # ------------ build_gold() ------------
 SILVER_SCHEMA = pa.schema([
     ("PriceCategory", pa.string()),
@@ -344,10 +393,95 @@ def test_silver_to_gold(tmp_path):
     ds.write_dataset(table, silver, format="parquet", partitioning=transform.PARTITIONING)
 
     # Act
-    features.silver_to_gold(silver, gold)
+    features.silver_to_gold(silver, gold, geo_path=None)
     result = read_gold(gold).sort_by("pref")
 
     # Assert
     assert result.num_rows == 2
     assert result.column("pref").to_pylist() == ["13", "20"]
     assert sorted(result.column_names) == sorted(features.GOLD_COLUMNS)
+
+
+def test_silver_to_gold_with_geo(tmp_path):
+    # Arrange
+    silver = tmp_path / "silver"
+    gold = tmp_path / "gold"
+    geo_path = tmp_path / "district_geo.parquet"
+
+    rows = [
+        make_silver_row(pref="13", MunicipalityCode="13101", DistrictCode="13101001"),
+        make_silver_row(pref="20", MunicipalityCode="20201", DistrictCode="20201001"),
+    ]
+    ds.write_dataset(
+        pa.Table.from_pylist(rows, schema=SILVER_SCHEMA),
+        silver,
+        format="parquet",
+        partitioning=transform.PARTITIONING,
+    )
+
+    geo_table = pa.table({
+        "MunicipalityCode": ["13101"],
+        "DistrictCode": ["13101001"],
+        "lat": [35.6812],
+        "lon": [139.7671],
+        "dist_nearest_station_km": [0.15],
+        "nearest_station_passengers": [800000.0],
+        "dist_major_station_km": [0.15],
+        "n_stations_2km": [12.0],
+    }, schema=geo.GEO_SCHEMA)
+    pq.write_table(geo_table, geo_path)
+
+    # Act
+    features.silver_to_gold(silver, gold, geo_path=geo_path)
+    result = read_gold(gold).sort_by("pref")
+
+    # Assert
+    assert result.num_rows == 2
+    assert result.column("pref").to_pylist() == ["13", "20"]
+    assert result.column("lat").to_pylist() == pytest.approx([35.6812, None])
+    assert result.column("dist_nearest_station_km").to_pylist() == pytest.approx([0.15, None])
+    assert result.column("n_stations_2km").to_pylist() == pytest.approx([12.0, None])
+
+
+def test_silver_to_gold_missing_geo_path_raises(tmp_path):
+    # Arrange
+    silver = tmp_path / "silver"
+    gold = tmp_path / "gold"
+    ds.write_dataset(
+        pa.Table.from_pylist([make_silver_row()], schema=SILVER_SCHEMA),
+        silver,
+        format="parquet",
+        partitioning=transform.PARTITIONING,
+    )
+
+    # Act / Assert
+    with pytest.raises(FileNotFoundError):
+        features.silver_to_gold(silver, gold, geo_path=tmp_path / "missing.parquet")
+
+
+def test_silver_to_gold_duplicate_geo_keys_raises(tmp_path):
+    # Arrange
+    silver = tmp_path / "silver"
+    gold = tmp_path / "gold"
+    geo_path = tmp_path / "district_geo.parquet"
+    ds.write_dataset(
+        pa.Table.from_pylist([make_silver_row()], schema=SILVER_SCHEMA),
+        silver,
+        format="parquet",
+        partitioning=transform.PARTITIONING,
+    )
+    dup_geo = pa.table({
+        "MunicipalityCode": ["13101", "13101"],
+        "DistrictCode": ["13101001", "13101001"],
+        "lat": [35.68, 35.69],
+        "lon": [139.76, 139.77],
+        "dist_nearest_station_km": [0.2, 0.3],
+        "nearest_station_passengers": [800000.0, 800000.0],
+        "dist_major_station_km": [0.2, 0.3],
+        "n_stations_2km": [15.0, 15.0],
+    }, schema=geo.GEO_SCHEMA)
+    pq.write_table(dup_geo, geo_path)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="duplicate"):
+        features.silver_to_gold(silver, gold, geo_path=geo_path)
