@@ -182,7 +182,13 @@ def join_geo(table: pa.Table, geo_table: pa.Table | None) -> pa.Table:
         for col in GEO_COLUMNS:
             table = table.append_column(col, pa.nulls(len(table), type=pa.float64()))
         return table
-    return table.join(geo_table, keys=["MunicipalityCode", "DistrictCode"], join_type="left outer")
+    joined = table.join(geo_table, keys=["MunicipalityCode", "DistrictCode"], join_type="left outer")
+    if len(joined) != len(table):
+        raise ValueError(
+            f"Geo join changed row count ({len(table)} -> {len(joined)}); "
+            "geo_table must have unique (MunicipalityCode, DistrictCode) keys."
+        )
+    return joined
 
 # ----- Pipeline -----
 def build_gold(table: pa.Table, geo_table: pa.Table | None = None) -> pa.Table:
@@ -203,7 +209,16 @@ def build_gold(table: pa.Table, geo_table: pa.Table | None = None) -> pa.Table:
 def silver_to_gold(silver_folder: Path, output_folder: Path, geo_path: Path | None = DISTRICT_GEO_PATH) -> None:
     """Builds gold from silver batch by batch, keeping hive partitions"""
     silver = ds.dataset(silver_folder, format="parquet", partitioning=PARTITIONING)
-    geo_table = pq.read_table(geo_path) if geo_path is not None and geo_path.exists() else None
+    if geo_path is not None:
+        geo_table = pq.read_table(geo_path)
+        n_unique = len(geo_table.group_by(["MunicipalityCode", "DistrictCode"]).aggregate([]))
+        if n_unique != len(geo_table):
+            raise ValueError(
+                f"geo_table at {geo_path} has duplicate (MunicipalityCode, DistrictCode) keys "
+                f"({len(geo_table)} rows, {n_unique} unique)."
+            )
+    else:
+        geo_table = None
 
     gold_schema = build_gold(silver.head(0), geo_table).schema
     batches = (

@@ -1,4 +1,4 @@
-"""Builds district-level geospatial and train-stataion lookup features."""
+"""Builds district-level geospatial and train-station lookup features."""
 
 import json
 import re
@@ -17,9 +17,6 @@ from jp_housing_pred.transform import PARTITIONING, PROJECT_ROOT, SILVER_FOLDER
 
 EXTERNAL_FOLDER = PROJECT_ROOT / "data" / "external"
 GEOLONIA_CSV = EXTERNAL_FOLDER / "geolonia_addresses.csv"
-S12_ZIP = EXTERNAL_FOLDER / "S12-24_GML.zip"
-DISTRICT_GEO_PATH = EXTERNAL_FOLDER / "district_geo.parquet"
-
 S12_ZIP = EXTERNAL_FOLDER / "S12-24_GML.zip"
 DISTRICT_GEO_PATH = EXTERNAL_FOLDER / "district_geo.parquet"
 
@@ -66,9 +63,19 @@ def load_geolonia_coords(csv_path: Path):
     geo["base_town"] = geo["norm_town"].str.replace(CHOME_RE, "", regex=True)
 
     # exact match
-    exact_lookup = geo.groupby(["市区町村コード", "norm_town"])[["lat", "lon"]].mean().to_dict("index")
-    # average across all chomes of a district
-    base_lookup = geo.groupby(["市区町村コード", "base_town"])[["lat", "lon"]].mean().to_dict("index")
+    exact_lookup = (
+        geo[geo["norm_town"] != ""]
+        .groupby(["市区町村コード", "norm_town"])[["lat", "lon"]]
+        .mean()
+        .to_dict("index")
+    )
+    # average across all chomes of a district (skip empty base_town from literal "六丁目"-style names)
+    base_lookup = (
+        geo[geo["base_town"] != ""]
+        .groupby(["市区町村コード", "base_town"])[["lat", "lon"]]
+        .mean()
+        .to_dict("index")
+    )
     # average across whole municipality (fallback)
     muni_lookup = geo.groupby("市区町村コード")[["lat", "lon"]].mean().to_dict("index")
     return exact_lookup, base_lookup, muni_lookup
@@ -110,7 +117,15 @@ def match_district_coords(districts_df: pd.DataFrame, exact_lookup: dict, base_l
 
     lats, lons = [], []
     for m5, dn in zip(muni5, norm_names):
-        hit = exact_lookup.get((m5, dn)) or base_lookup.get((m5, dn)) or muni_lookup.get(m5)
+        hit = None
+        if dn:
+            hit = exact_lookup.get((m5, dn))
+            if hit is None:
+                bn = CHOME_RE.sub("", dn)
+                if bn:
+                    hit = base_lookup.get((m5, bn))
+        if hit is None:
+            hit = muni_lookup.get(m5)
         if hit is not None:
             lats.append(hit["lat"])
             lons.append(hit["lon"])

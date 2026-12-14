@@ -12,10 +12,12 @@ from jp_housing_pred import geo, transform
 
 
 # ------------ normalize_name() ------------
-def test_normalilze_name():
+def test_normalize_name():
     # Arrange / Act / Assert
     assert geo.normalize_name("勝と\u3099き") == "勝どき"      # NFD dakuten -> NFC
     assert geo.normalize_name("旭ヶ丘１丁目") == "旭ケ丘1丁目"  # ヶ->ケ, full-width -> ASCII
+    assert geo.normalize_name("旭ヵ丘") == "旭ケ丘"            # ヵ->ケ
+    assert geo.normalize_name("虎之門") == "虎ノ門"            # 之->ノ
     assert geo.normalize_name("大字丸の内") == "丸の内"         # strips 大字 prefix
     assert geo.normalize_name("字本町") == "本町"              # strips 字 prefix
     assert geo.normalize_name(None) == ""
@@ -25,15 +27,15 @@ def test_match_district_coords_tiers(tmp_path):
     # Arrange
     csv_path = tmp_path / "geolonia.csv"
     pd.DataFrame({
-        "市区町村コード": ["01101", "01101", "01101"],
-        "大字町丁目名": ["南8条西", "旭ケ丘一丁目", "旭ケ丘二丁目"],
-        "緯度": [43.05, 43.04, 43.02],
-        "経度": [141.34, 141.32, 141.30],
+        "市区町村コード": ["01101", "01101", "01101", "01101"],
+        "大字町丁目名": ["南8条西", "旭ケ丘一丁目", "旭ケ丘二丁目", "六丁目"],
+        "緯度": [43.05, 43.04, 43.02, 43.09],
+        "経度": [141.34, 141.32, 141.30, 141.40],
     }).to_csv(csv_path, index=False)
 
     districts = pd.DataFrame({
-        "MunicipalityCode": ["1101", "1101", "1101", "99999"],
-        "DistrictName": ["南8条西", "旭ヶ丘", "存在しない町", "どこか"],
+        "MunicipalityCode": ["1101", "1101", "1101", "1101", "1101", "1101", "99999"],
+        "DistrictName": ["南8条西", "旭ヶ丘", "旭ヶ丘三丁目", "六丁目", None, "存在しない町", "どこか"],
     })
 
     # Act
@@ -41,10 +43,15 @@ def test_match_district_coords_tiers(tmp_path):
     result = geo.match_district_coords(districts, exact, base, muni)
 
     # Assert
+    muni_mean_lat = (43.05 + 43.04 + 43.02 + 43.09) / 4
+    assert ("01101", "") not in base                              # literal "六丁目" must not pollute base_lookup
     assert result.loc[0, "lat"] == pytest.approx(43.05)          # 1. exact match
-    assert result.loc[1, "lat"] == pytest.approx(43.03)          # 2. base_town avg of (43.04, 43.02)
-    assert result.loc[2, "lat"] == pytest.approx((43.05 + 43.04 + 43.02) / 3)  # 3. muni centroid
-    assert np.isnan(result.loc[3, "lat"])                        # 4. unknown muni -> NaN
+    assert result.loc[1, "lat"] == pytest.approx(43.03)          # 2a. base_town avg (no chome in query)
+    assert result.loc[2, "lat"] == pytest.approx(43.03)          # 2b. base_town avg (unmatched chome in query)
+    assert result.loc[3, "lat"] == pytest.approx(43.09)          # 1. literal chome town name exact match
+    assert result.loc[4, "lat"] == pytest.approx(muni_mean_lat)  # 3. null DistrictName -> muni centroid (not "")
+    assert result.loc[5, "lat"] == pytest.approx(muni_mean_lat)  # 3. unknown district -> muni centroid
+    assert np.isnan(result.loc[6, "lat"])                        # 4. unknown muni -> NaN
 
 # ------------ load_stations() ------------
 def test_load_stations_groups_multilines(tmp_path):
