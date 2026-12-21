@@ -5,7 +5,7 @@ import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 import pytest
 
-from jp_housing_pred import features, geo, transform
+from jp_housing_pred import features, geo, land_price, transform
 
 
 # ------------ filter_types() ------------
@@ -293,6 +293,64 @@ def test_join_geo_rejects_duplicate_keys():
     with pytest.raises(ValueError, match="unique"):
         features.join_geo(table, dup_geo)
 
+# ------------ join_land_price() ------------
+def test_join_land_price():
+    # Arrange
+    table = pa.table({
+        "row_id": [0, 1, 2, 3],
+        "MunicipalityCode": pa.array(["13101", "13101", "13101", "99999"], type=pa.string()),
+        "DistrictCode": pa.array(["13101001", "13101001", "13101001", "99999001"], type=pa.string()),
+        "year": pa.array([2024, 2024, 2024, 2024], type=pa.int16()),
+        "quarter": pa.array([1, 2, 3, 2], type=pa.int8()),
+        "land_area": pa.array([100.0, None, 0.0, 150.0], type=pa.float64()),
+    })
+    lp_table = pa.table({
+        "MunicipalityCode": ["13101", "13101"],
+        "DistrictCode": ["13101001", "13101001"],
+        "land_price_year": [2023, 2024],
+        "log_land_price_m2": [11.0, 12.0],
+        "dist_nearest_land_price_km": [0.3, 0.2],
+        "land_price_yoy": [0.02, 0.05],
+        "land_price_5y_chg": [0.10, 0.15],
+        "log_comm_land_price_m2": [13.0, 13.5],
+    }, schema=land_price.LAND_PRICE_SCHEMA)
+
+    # Act
+    result = features.join_land_price(table, lp_table).sort_by("row_id")
+
+    # Assert
+    assert "land_price_year" not in result.column_names
+    assert result["log_land_price_m2"].to_pylist() == pytest.approx([11.0, 12.0, 12.0, None])
+    assert result["land_price_yoy"].to_pylist() == pytest.approx([0.02, 0.05, 0.05, None])
+    assert result["est_log_land_value"].to_pylist() == pytest.approx(
+        [math.log(100.0) + 11.0, None, None, None]
+    )
+
+
+def test_join_land_price_rejects_duplicate_keys():
+    # Arrange
+    table = pa.table({
+        "MunicipalityCode": pa.array(["13101"], type=pa.string()),
+        "DistrictCode": pa.array(["13101001"], type=pa.string()),
+        "year": pa.array([2024], type=pa.int16()),
+        "quarter": pa.array([2], type=pa.int8()),
+        "land_area": pa.array([100.0], type=pa.float64()),
+    })
+    dup_lp = pa.table({
+        "MunicipalityCode": ["13101", "13101"],
+        "DistrictCode": ["13101001", "13101001"],
+        "land_price_year": [2024, 2024],
+        "log_land_price_m2": [12.0, 12.5],
+        "dist_nearest_land_price_km": [0.2, 0.3],
+        "land_price_yoy": [0.05, 0.06],
+        "land_price_5y_chg": [0.15, 0.16],
+        "log_comm_land_price_m2": [13.5, 13.6],
+    }, schema=land_price.LAND_PRICE_SCHEMA)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="unique"):
+        features.join_land_price(table, dup_lp)
+
 # ------------ build_gold() ------------
 SILVER_SCHEMA = pa.schema([
     ("PriceCategory", pa.string()),
@@ -393,7 +451,7 @@ def test_silver_to_gold(tmp_path):
     ds.write_dataset(table, silver, format="parquet", partitioning=transform.PARTITIONING)
 
     # Act
-    features.silver_to_gold(silver, gold, geo_path=None)
+    features.silver_to_gold(silver, gold, geo_path=None, land_price_path=None)
     result = read_gold(gold).sort_by("pref")
 
     # Assert
@@ -432,7 +490,7 @@ def test_silver_to_gold_with_geo(tmp_path):
     pq.write_table(geo_table, geo_path)
 
     # Act
-    features.silver_to_gold(silver, gold, geo_path=geo_path)
+    features.silver_to_gold(silver, gold, geo_path=geo_path, land_price_path=None)
     result = read_gold(gold).sort_by("pref")
 
     # Assert
@@ -456,7 +514,7 @@ def test_silver_to_gold_missing_geo_path_raises(tmp_path):
 
     # Act / Assert
     with pytest.raises(FileNotFoundError):
-        features.silver_to_gold(silver, gold, geo_path=tmp_path / "missing.parquet")
+        features.silver_to_gold(silver, gold, geo_path=tmp_path / "missing.parquet", land_price_path=None)
 
 
 def test_silver_to_gold_duplicate_geo_keys_raises(tmp_path):
@@ -484,4 +542,109 @@ def test_silver_to_gold_duplicate_geo_keys_raises(tmp_path):
 
     # Act / Assert
     with pytest.raises(ValueError, match="duplicate"):
-        features.silver_to_gold(silver, gold, geo_path=geo_path)
+        features.silver_to_gold(silver, gold, geo_path=geo_path, land_price_path=None)
+
+
+def test_silver_to_gold_with_land_price(tmp_path):
+    # Arrange
+    silver = tmp_path / "silver"
+    gold = tmp_path / "gold"
+    lp_path = tmp_path / "district_land_price.parquet"
+
+    rows = [
+        make_silver_row(
+            pref="13",
+            year=2024,
+            quarter=1,
+            Type="宅地(土地と建物)",
+            Area=200.0,
+            TotalFloorArea=100.0,
+            MunicipalityCode="13101",
+            DistrictCode="13101001",
+        ),
+        make_silver_row(
+            pref="13",
+            year=2024,
+            quarter=2,
+            Type="中古マンション等",
+            Area=70.0,
+            TotalFloorArea=None,
+            MunicipalityCode="13101",
+            DistrictCode="13101001",
+        ),
+    ]
+    ds.write_dataset(
+        pa.Table.from_pylist(rows, schema=SILVER_SCHEMA),
+        silver,
+        format="parquet",
+        partitioning=transform.PARTITIONING,
+    )
+
+    lp_table = pa.table({
+        "MunicipalityCode": ["13101", "13101"],
+        "DistrictCode": ["13101001", "13101001"],
+        "land_price_year": [2023, 2024],
+        "log_land_price_m2": [11.0, 12.0],
+        "dist_nearest_land_price_km": [0.3, 0.2],
+        "land_price_yoy": [0.02, 0.05],
+        "land_price_5y_chg": [0.10, 0.15],
+        "log_comm_land_price_m2": [13.0, 13.5],
+    }, schema=land_price.LAND_PRICE_SCHEMA)
+    pq.write_table(lp_table, lp_path)
+
+    # Act
+    features.silver_to_gold(silver, gold, geo_path=None, land_price_path=lp_path)
+    result = read_gold(gold).sort_by("quarter")
+
+    # Assert
+    assert result.num_rows == 2
+    assert result.column("log_land_price_m2").to_pylist() == pytest.approx([11.0, 12.0])
+    assert result.column("est_log_land_value").to_pylist() == pytest.approx(
+        [math.log(200.0) + 11.0, None]
+    )
+
+
+def test_silver_to_gold_missing_land_price_path_raises(tmp_path):
+    # Arrange
+    silver = tmp_path / "silver"
+    gold = tmp_path / "gold"
+    ds.write_dataset(
+        pa.Table.from_pylist([make_silver_row()], schema=SILVER_SCHEMA),
+        silver,
+        format="parquet",
+        partitioning=transform.PARTITIONING,
+    )
+
+    # Act / Assert
+    with pytest.raises(FileNotFoundError):
+        features.silver_to_gold(
+            silver, gold, geo_path=None, land_price_path=tmp_path / "missing.parquet"
+        )
+
+
+def test_silver_to_gold_duplicate_land_price_keys_raises(tmp_path):
+    # Arrange
+    silver = tmp_path / "silver"
+    gold = tmp_path / "gold"
+    lp_path = tmp_path / "district_land_price.parquet"
+    ds.write_dataset(
+        pa.Table.from_pylist([make_silver_row()], schema=SILVER_SCHEMA),
+        silver,
+        format="parquet",
+        partitioning=transform.PARTITIONING,
+    )
+    dup_lp = pa.table({
+        "MunicipalityCode": ["13101", "13101"],
+        "DistrictCode": ["13101001", "13101001"],
+        "land_price_year": [2024, 2024],
+        "log_land_price_m2": [12.0, 12.5],
+        "dist_nearest_land_price_km": [0.2, 0.3],
+        "land_price_yoy": [0.05, 0.06],
+        "land_price_5y_chg": [0.15, 0.16],
+        "log_comm_land_price_m2": [13.5, 13.6],
+    }, schema=land_price.LAND_PRICE_SCHEMA)
+    pq.write_table(dup_lp, lp_path)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="duplicate"):
+        features.silver_to_gold(silver, gold, geo_path=None, land_price_path=lp_path)
