@@ -9,8 +9,8 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 
-from jp_housing_pred.land_price import DISTRICT_LAND_PRICE_PATH, LAND_PRICE_COLUMNS
 from jp_housing_pred.geo import DISTRICT_GEO_PATH, GEO_COLUMNS
+from jp_housing_pred.land_price import DISTRICT_LAND_PRICE_PATH, LAND_PRICE_COLUMNS
 from jp_housing_pred.transform import PARTITIONING
 
 # ----- Constants -----

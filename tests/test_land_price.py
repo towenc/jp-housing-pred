@@ -9,6 +9,7 @@ import pytest
 
 from jp_housing_pred import land_price
 
+
 # ------------ load_l01() ------------
 def test_load_l01(tmp_path):
     # Arrange
