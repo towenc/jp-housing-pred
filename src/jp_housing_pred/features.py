@@ -9,6 +9,7 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 
+from jp_housing_pred.land_price import DISTRICT_LAND_PRICE_PATH, LAND_PRICE_COLUMNS
 from jp_housing_pred.geo import DISTRICT_GEO_PATH, GEO_COLUMNS
 from jp_housing_pred.transform import PARTITIONING
 
@@ -52,6 +53,7 @@ GOLD_COLUMNS: list[str] = ["log_price",
                             "CityPlanning", "CoverageRatio", "FloorAreaRatio",
                             "LandShape", "Frontage", "Direction", "Classification", "Breadth",
                             *GEO_COLUMNS,
+                            *LAND_PRICE_COLUMNS,
 ]   
 
 def filter_types(table: pa.Table) -> pa.Table:
@@ -141,7 +143,6 @@ def parse_floor_plan(table: pa.Table) -> pa.Table:
 
     return table
 
-
 def add_age(table: pa.Table) -> pa.Table:
     """age = year - BuildingYear.
 
@@ -178,10 +179,12 @@ def join_geo(table: pa.Table, geo_table: pa.Table | None) -> pa.Table:
     """Left-join district geo & station features on (MunicipalityCode, DistrictCode)."""
     if isinstance(table, pa.RecordBatch):
         table = pa.Table.from_batches([table])
+
     if geo_table is None:
         for col in GEO_COLUMNS:
             table = table.append_column(col, pa.nulls(len(table), type=pa.float64()))
         return table
+
     joined = table.join(geo_table, keys=["MunicipalityCode", "DistrictCode"], join_type="left outer")
     if len(joined) != len(table):
         raise ValueError(
@@ -190,8 +193,48 @@ def join_geo(table: pa.Table, geo_table: pa.Table | None) -> pa.Table:
         )
     return joined
 
+def join_land_price(table: pa.Table, land_price_table: pa.Table | None) -> pa.Table:
+    """Left-join district district land prices and dreive est_log_land_value."""
+    if isinstance(table, pa.RecordBatch):
+        table = pa.Table.from_batches([table])
+    
+    if land_price_table is None:
+        for col in LAND_PRICE_COLUMNS:
+            table = table.append_column(col, pa.nulls(len(table), type=pa.float64()))
+        return table
+    
+    # Compute join year. MLIT L01 survey is published in late March. Meaning in for Q1 you need to use results of last year
+    land_price_year = pc.if_else(
+        pc.equal(table["quarter"], 1),
+        pc.subtract(table["year"], 1),
+        table["year"],
+    )
+    table = table.append_column("land_price_year", pc.cast(land_price_year, pa.int16()))
+
+    # Left outer join on ["MunicipalityCode", "DistrictCode", "land_price_year"]
+    joined = table.join(
+        land_price_table,
+        keys = ["MunicipalityCode", "DistrictCode", "land_price_year"],
+        join_type = "left outer",
+    )
+
+    if len(joined) != len(table):
+        raise ValueError(
+            f"Land price join changed row count ({len(table)} -> {len(joined)}); "
+            "land_price_table must have unique (MunicipalityCode, DistrictCode, land_price_year) keys."
+        )
+    joined = joined.drop(["land_price_year"])
+    
+    # Converts any land_area <= 0 to null so there is no pc.ln(0)
+    safe_land = pc.if_else(pc.greater(joined["land_area"], 0), joined["land_area"], None)
+
+    # Compute estimated logged land value using land price and land area
+    est_log_land_value = pc.add(pc.ln(safe_land), joined["log_land_price_m2"])
+
+    return joined.append_column("est_log_land_value", est_log_land_value)
+
 # ----- Pipeline -----
-def build_gold(table: pa.Table, geo_table: pa.Table | None = None) -> pa.Table:
+def build_gold(table: pa.Table, geo_table: pa.Table | None = None, land_price_table: pa.Table | None = None) -> pa.Table:
     """Silver -> gold steps, in the order they must run"""
     table = filter_types(table)
     table = drop_non_residential(table)
@@ -204,9 +247,10 @@ def build_gold(table: pa.Table, geo_table: pa.Table | None = None) -> pa.Table:
     table = add_age(table)
     table = add_log_price(table)
     table = join_geo(table, geo_table)
+    table = join_land_price(table, land_price_table)
     return table.select(GOLD_COLUMNS)
 
-def silver_to_gold(silver_folder: Path, output_folder: Path, geo_path: Path | None = DISTRICT_GEO_PATH) -> None:
+def silver_to_gold(silver_folder: Path, output_folder: Path, geo_path: Path | None = DISTRICT_GEO_PATH, land_price_path: Path | None = DISTRICT_LAND_PRICE_PATH) -> None:
     """Builds gold from silver batch by batch, keeping hive partitions"""
     silver = ds.dataset(silver_folder, format="parquet", partitioning=PARTITIONING)
     if geo_path is not None:
@@ -220,11 +264,24 @@ def silver_to_gold(silver_folder: Path, output_folder: Path, geo_path: Path | No
     else:
         geo_table = None
 
-    gold_schema = build_gold(silver.head(0), geo_table).schema
+    if land_price_path is not None:
+        land_price_table = pq.read_table(land_price_path)
+        n_unique = len(
+            land_price_table.group_by(["MunicipalityCode", "DistrictCode", "land_price_year"]).aggregate([])
+        )
+        if n_unique != len(land_price_table):
+            raise ValueError(
+                f"land_price_table at {land_price_path} has duplicate (MunicipalityCode, DistrictCode, land_price_year) keys "
+                f"({len(land_price_table)} rows, {n_unique} unique)."
+            )
+    else:
+        land_price_table = None
+
+    gold_schema = build_gold(silver.head(0), geo_table, land_price_table).schema
     batches = (
         rb
         for batch in silver.to_batches()
-        for rb in build_gold(batch, geo_table).to_batches()
+        for rb in build_gold(batch, geo_table, land_price_table).to_batches()
     )
 
     ds.write_dataset(
