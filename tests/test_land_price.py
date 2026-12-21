@@ -12,7 +12,6 @@ from jp_housing_pred import land_price
 # ------------ load_l01() ------------
 def test_load_l01(tmp_path):
     # Arrange
-    # Arrange
     geojson = {
         "type": "FeatureCollection",
         "features": [
@@ -65,7 +64,7 @@ def test_load_l01(tmp_path):
     assert np.isnan(df.loc[1, "price_2019"])
     assert df.loc[1, "price_2024"] == pytest.approx(500000.0)
 
-    # ------------ _idw_mean() ------------
+# ------------ _idw_mean() ------------
 def test_idw_mean():
     # Arrange
     values = np.array([
@@ -87,7 +86,7 @@ def test_idw_mean():
     assert result[1] == pytest.approx(12.5)
     assert np.isnan(result[2])
 
-    # ------------ compute_land_price_features() ------------
+# ------------ compute_land_price_features() ------------
 def test_compute_land_price_features():
     # Arrange
     districts = pd.DataFrame({
@@ -128,3 +127,54 @@ def test_compute_land_price_features():
 
     for col in land_price.LAND_PRICE_LOOKUP_COLUMNS:
         assert np.isnan(result.loc[1, col])
+
+# ------------ build_district_land_price() ------------
+def test_build_district_land_price(tmp_path):
+    # Arrange
+    geo_path = tmp_path / "district_geo.parquet"
+    geo_tbl = pa.table({
+        "MunicipalityCode": ["13101"],
+        "DistrictCode": ["13101001"],
+        "lat": [35.6812],
+        "lon": [139.7671],
+    })
+    pq.write_table(geo_tbl, geo_path)
+
+    zip_path = tmp_path / "L01.zip"
+    geojson = {
+        "type": "FeatureCollection",
+        "features": [{
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [139.7671, 35.6812]},
+            "properties": {
+                "L01_002": "000",
+                "L01_102": 100000,  # 2023
+                "L01_103": 120000,  # 2024
+            },
+        }],
+    }
+    with zipfile.ZipFile(zip_path, "w") as z:
+        z.writestr("L01.geojson", json.dumps(geojson))
+
+    out_path = tmp_path / "out" / "district_land_price.parquet"
+
+    # Act
+    land_price.build_district_land_price(
+        district_geo_path=geo_path,
+        l01_zip=zip_path,
+        output_path=out_path,
+        min_year=2023,
+        max_year=2024,
+    ) 
+    saved = pq.read_table(out_path)
+
+    # Assert
+    assert saved.schema.equals(land_price.LAND_PRICE_SCHEMA, check_metadata=False)
+    assert len(saved) == 2
+    assert saved["land_price_year"].to_pylist() == [2023, 2024]
+    assert saved["dist_nearest_land_price_km"].to_pylist() == pytest.approx([0.0, 0.0], abs=1e-6)
+    assert saved["log_land_price_m2"].to_pylist() == pytest.approx(
+        [np.log(100_000.0), np.log(120_000.0)]
+    )
+    assert saved["land_price_yoy"].to_pylist()[0] is None
+    assert saved["land_price_yoy"].to_pylist()[1] == pytest.approx(np.log(120_000.0 / 100_000.0))
