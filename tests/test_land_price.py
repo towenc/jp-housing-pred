@@ -129,6 +129,41 @@ def test_compute_land_price_features():
     for col in land_price.LAND_PRICE_LOOKUP_COLUMNS:
         assert np.isnan(result.loc[1, col])
 
+
+def test_compute_land_price_features_distance_cap():
+    # Arrange
+    districts = pd.DataFrame({
+        "MunicipalityCode": ["13101", "13102"],
+        "DistrictCode": ["13101001", "13102001"],
+        "lat": [35.69, 36.00],  # district 1 is >23 km from all points
+        "lon": [139.70, 139.70],
+    })
+    l01_df = pd.DataFrame({
+        "lat": [35.69, 35.79, 35.79],  # 0 km, ~11.1 km, ~11.1 km from district 0
+        "lon": [139.70, 139.70, 139.70],
+        "use": ["000", "000", "005"],
+        "price_2019": [100_000.0, 700_000.0, np.nan],
+        "price_2023": [120_000.0, 800_000.0, 450_000.0],
+        "price_2024": [150_000.0, 900_000.0, 500_000.0],
+    })
+
+    # Act
+    result = land_price.compute_land_price_features(
+        districts, l01_df, years=[2024], max_dist_km=5.0
+    )
+
+    # Assert
+    # District 0: far residential point (~11.1 km) excluded; commercial point (>5 km) -> NaN
+    assert result.loc[0, "log_land_price_m2"] == pytest.approx(np.log(150_000.0))
+    assert result.loc[0, "land_price_yoy"] == pytest.approx(np.log(150_000.0 / 120_000.0))
+    assert result.loc[0, "land_price_5y_chg"] == pytest.approx(np.log(150_000.0 / 100_000.0))
+    assert np.isnan(result.loc[0, "log_comm_land_price_m2"])
+
+    # District 1: all neighbors >5 km -> price/change features NaN, raw distance kept
+    for col in ["log_land_price_m2", "land_price_yoy", "land_price_5y_chg", "log_comm_land_price_m2"]:
+        assert np.isnan(result.loc[1, col])
+    assert result.loc[1, "dist_nearest_land_price_km"] > 20.0
+
 # ------------ build_district_land_price() ------------
 def test_build_district_land_price(tmp_path):
     # Arrange

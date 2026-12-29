@@ -19,6 +19,7 @@ RESIDENTIAL_USE = "000"
 COMMERCIAL_USE = "005"
 IDW_K = 3
 IDW_EPS_KM = 0.1
+IDW_MAX_DIST_KM = 15
 L01_YEAR_OFFSET = 1921  # L01_062 = 1983, ..., L01_105 = 2026
 MIN_LAND_PRICE_YEAR = 2004  # covers 2005 Q1 (year - 1)
 MAX_LAND_PRICE_YEAR = 2026
@@ -119,6 +120,7 @@ def compute_land_price_features(
     districts_df: pd.DataFrame,
     l01_df: pd.DataFrame,
     years: list[int] | None = None,
+    max_dist_km: float = IDW_MAX_DIST_KM,
 ) -> pd.DataFrame:
     if years is None:
         years = list(range(MIN_LAND_PRICE_YEAR, MAX_LAND_PRICE_YEAR + 1))
@@ -150,7 +152,7 @@ def compute_land_price_features(
             # for every district, find the top k closest residential land prices
             dist_rad, idx = res_tree.query(d_rad, k=k)
             dist_km = dist_rad * EARTH_RADIUS_KM
-            w = 1.0 / (dist_km + IDW_EPS_KM)
+            w = np.where(dist_km <= max_dist_km, 1.0 / (dist_km + IDW_EPS_KM), 0)
 
             # 1D array of this years prices for all points
             p_now = res[col_now].to_numpy()
@@ -185,7 +187,8 @@ def compute_land_price_features(
 
             k = min(IDW_K, len(comm))
             c_dist_rad, c_idx = comm_tree.query(d_rad, k=k)
-            c_w = 1.0 / (c_dist_rad * EARTH_RADIUS_KM + IDW_EPS_KM)
+            c_dist_km = c_dist_rad * EARTH_RADIUS_KM
+            c_w = np.where(c_dist_km <= max_dist_km, 1.0 / (c_dist_km + IDW_EPS_KM), 0)
 
             c_now = comm[col_now].to_numpy()
             year_df.loc[valid, "log_comm_land_price_m2"] = _idw_mean(np.log(c_now)[c_idx], c_w)
