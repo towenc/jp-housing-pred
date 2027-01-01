@@ -18,8 +18,8 @@ DISTRICT_LAND_PRICE_PATH = EXTERNAL_FOLDER / "district_land_price.parquet"
 RESIDENTIAL_USE = "000"
 COMMERCIAL_USE = "005"
 IDW_K = 3
-IDW_EPS_KM = 0.1
-IDW_MAX_DIST_KM = 15
+IDW_EPS_KM = 0.1        # prevents distance == 0
+IDW_MAX_DIST_KM = 15    # distance weights are zero'd after this distance
 L01_YEAR_OFFSET = 1921  # L01_062 = 1983, ..., L01_105 = 2026
 MIN_LAND_PRICE_YEAR = 2004  # covers 2005 Q1 (year - 1)
 MAX_LAND_PRICE_YEAR = 2026

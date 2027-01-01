@@ -45,6 +45,84 @@ class GroupMean:
         preds = [group_means.get(g, self.global_mean_) for g in groups]
         return np.array(preds)
     
+# Trend Models
+class LinearTimeTrend:
+    """Fits an OLS linear time trend
+    y = slope * t + intercept
+    Fits per group, falling back to the global trend for unseen groups.
+    """
+    def __init__(self, group_cols=("Type",), min_year=None):
+        self.group_cols = (group_cols,) if isinstance(group_cols, str) else tuple(group_cols)
+        self.min_year = min_year
+        self.global_params_ = None
+        self.group_params_ = {}
+
+    def _time(self, X):
+        year = np.asarray(X["year"], dtype=float)
+        quarter = np.asarray(X["quarter"], dtype=float)
+        return year + (quarter - 1.0) / 4.0
+
+    def _fit_line(self, t, y):
+        t_mean = float(np.mean(t))
+        y_mean = float(np.mean(y))
+        dt = t - t_mean
+        denominator = float(np.dot(dt, dt))
+
+        if denominator == 0.0:
+            return 0.0, y_mean
+
+        slope = float(np.dot(dt, y - y_mean) / denominator)
+        intercept = y_mean - slope * t_mean
+
+        return slope, intercept
+
+    def fit(self, X, y):
+        years = np.asarray(X["year"], dtype=float)
+        t = self._time(X)
+        y_arr = np.asarray(y, dtype=float)
+
+        mask = None
+        if self.min_year is not None:
+            mask = years >= self.min_year
+            if not np.any(mask):
+                raise ValueError(f"No rows with year >= {self.min_year}")
+            t = t[mask]
+            y_arr = y_arr[mask]
+
+        self.global_params_ = self._fit_line(t, y_arr)
+        self.group_params_ = {}
+
+        if self.group_cols:
+            groups_df = X.select(list(self.group_cols)).to_pandas()
+            if mask is not None:
+                groups_df = groups_df.loc[mask]
+
+            for key, idx in groups_df.groupby(list(self.group_cols), dropna=False).indices.items():
+                key = key if isinstance(key, tuple) else (key,)
+                if np.ptp(t[idx]) > 0:
+                    self.group_params_[key] = self._fit_line(t[idx], y_arr[idx])
+
+        return self
+
+    def predict(self, X):
+        t = self._time(X)
+        global_slope, global_intercept = self.global_params_
+
+        if not self.group_cols:
+            return global_slope * t + global_intercept
+
+        groups_df = X.select(list(self.group_cols)).to_pandas()
+        preds = np.empty(len(t), dtype=float)
+        for key, idx in groups_df.groupby(list(self.group_cols), dropna=False).indices.items():
+            key = key if isinstance(key, tuple) else (key,)
+            slope, intercept = self.group_params_.get(key, self.global_params_)
+            preds[idx] = slope * t[idx] + intercept
+
+        return preds
+
+
+
+# Models
 class RidgeRegressor:
     """"Ridge regression with preprocessing
     For numerical columns, median imputation is done for missing valuues.
